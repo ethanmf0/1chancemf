@@ -1,0 +1,47 @@
+# Session, roll and exclusion settings for research/data_pipeline.py.
+# Changing anything here changes the processed data: re-run the pipeline
+# and all research afterwards.
+
+timezone: America/Chicago
+
+# CME Globex equity index schedule (Chicago time). A session runs from
+# 17:00 on the previous calendar day to 16:00, and is dated by its close
+# (Sunday 17:00 -> Monday 16:00 is Monday's session).
+schedule:
+  session_open: "17:00"
+  session_close: "16:00"
+  # Weekend: Friday 16:00 -> Sunday 17:00. Daily break 16:00-17:00.
+
+# Daily maintenance halt that existed until mid-2021.
+maintenance_halt:
+  start: "15:15"
+  end: "15:30"          # exclusive
+  last_session: "2021-06-25"  # measured from ES and NQ data on 2026-11-29
+
+# Continuous front-month roll rule.
+roll:
+  months: [H, M, U, Z]  # quarterly contracts only
+  # Roll to the next-expiring contract after the first session in which its
+  # session volume is strictly higher than the current front's. The switch
+  # takes effect at the next session's open. Never rolls back.
+  rule: volume_crossover
+  # Forced roll: the old contract stops being front once the next session
+  # is this many business days (or fewer) before its expiry day.
+  force_business_days_before_expiry: 2
+
+# A run of at least this many scheduled-open minutes with no bar in any
+# ES or NQ contract is treated as an expected closure (holiday, early close).
+closures:
+  min_minutes: 30
+
+# Sessions overlapping these UTC ranges are marked excluded. Days marked
+# "degraded" in each market's condition.json are added automatically.
+exclusions:
+  manual:
+    - start: "2014-12-30T22:15:00Z"   # 16:15 CT, after the last bar
+      end: "2015-01-01T23:00:00Z"     # 17:00 CT, next scheduled open
+      reason: "No data from 2014-12-30 16:15 CT to 2015-01-01; not flagged in condition.json"
+
+# Final holdout (CLAUDE.md). Sessions dated on or after this go only to the
+# *_holdout.parquet files.
+holdout_start: "2023-01-01"
