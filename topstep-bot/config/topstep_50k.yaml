@@ -1,0 +1,20 @@
+# Topstep 50K account rules.
+# TODO: fill in from Topstep's current official rules - do not guess.
+account:
+  size: 50000
+  profit_target: null        # Combine profit target
+  max_loss_limit: null       # trailing max drawdown
+  daily_loss_limit: null
+  max_contracts: null
+  consistency_rule: null
+
+hours:
+  timezone: America/Chicago
+  session_open: null
+  flatten_by: null           # must be flat before this time
+
+contracts:
+  # example spec - verify tick size / value
+  MES:
+    tick_size: 0.25
+    tick_value: 1.25
