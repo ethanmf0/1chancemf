@@ -90,6 +90,15 @@ def split_stats(trades: pd.DataFrame) -> dict:
             "net_2014_2018": float(trades.net_pnl[y.between(*LATE_YEARS)].sum())}
 
 
+def fill_day_counters(grid: pd.DataFrame) -> pd.DataFrame:
+    """days_* columns: a status never seen in a row is 0, not blank."""
+    cols = [c for c in grid.columns if c.startswith("days_")]
+    if cols:
+        grid = grid.copy()
+        grid[cols] = grid[cols].fillna(0).astype(int)
+    return grid
+
+
 def tag(params: dict) -> str:
     return "_".join(f"{k}{v}" for k, v in params.items())
 
@@ -137,7 +146,8 @@ def run_market(name: str, market: str, start: str, end: str, run_stamp: str,
                 "runtime_s": round(rt, 2)})
             out[cfg.slippage_ticks] = res
             if cfg is cfg1 and hasattr(strat, "skip_counts"):
-                skips = dict(strat.skip_counts())
+                skips = {k: 0 for k in getattr(strat, "STATUSES", ())}
+                skips.update(strat.skip_counts())
         r1, r2 = out[1], out[2]
         s = r1.summary
         row = {"market": market, "contract": cname, **point,
@@ -231,6 +241,7 @@ def main(argv=None) -> int:
         yrs += y
         keep.update(k)
     grid_df, yr = pd.DataFrame(rows), pd.DataFrame(yrs)
+    grid_df = fill_day_counters(grid_df)
     grid_df.to_csv(out / "grid.csv", index=False)
     yr.to_csv(out / "yearly.csv", index=False)
     txt = summary_text(grid_df, yr, keep, list(grid))

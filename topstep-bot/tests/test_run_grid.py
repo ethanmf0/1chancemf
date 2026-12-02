@@ -102,3 +102,12 @@ def test_run_market_reproduces_a_direct_backtest_and_logs_both_slippages():
     assert r["stop_ticks"] == 60
     assert [x["slippage_ticks"] for x in logged] == [1, 2]
     assert logged[0]["run_id"] == "TEST_mkt_intraday_mom_nq_MNQ_variantB_T0.0_stop_level2_sl1"
+
+
+def test_day_counters_are_zero_filled_and_other_columns_untouched():
+    df = pd.DataFrame({"market": ["es", "nq"], "net": [1.5, -2.0],
+                       "days_signal": [10, None], "days_early_close": [None, 3]})
+    out = g.fill_day_counters(df)
+    assert out.days_signal.tolist() == [10, 0] and out.days_early_close.tolist() == [0, 3]
+    assert out.net.tolist() == [1.5, -2.0]
+    assert g.fill_day_counters(df[["market", "net"]]).equals(df[["market", "net"]])
