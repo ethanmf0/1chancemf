@@ -1,0 +1,36 @@
+# Contract specs and backtest defaults for research/backtester.py.
+# Prices in the processed data are ES/NQ prices. MES/MNQ trade the same
+# prices at 1/10 of the point value.
+
+contracts:
+  ES:
+    root: ES
+    tick_size: 0.25
+    point_value: 50.0      # $ per index point (tick = $12.50)
+    fee_per_side: 2.50     # VERIFY: placeholder, replace with real Topstep fee
+  MES:
+    root: ES
+    tick_size: 0.25
+    point_value: 5.0       # tick = $1.25
+    fee_per_side: 0.75     # VERIFY: placeholder, replace with real Topstep fee
+  NQ:
+    root: NQ
+    tick_size: 0.25
+    point_value: 20.0      # tick = $5.00
+    fee_per_side: 2.50     # VERIFY: placeholder, replace with real Topstep fee
+  MNQ:
+    root: NQ
+    tick_size: 0.25
+    point_value: 2.0       # tick = $0.50
+    fee_per_side: 0.75     # VERIFY: placeholder, replace with real Topstep fee
+
+# Contract used when --contract is not given.
+default_contract:
+  es: MES
+  nq: MNQ
+
+backtest:
+  slippage_ticks_per_side: 1   # against you on every market and stop fill
+  flat_time_ct: "15:00"        # all positions closed from this Chicago time
+  early_close_buffer_minutes: 5  # early-close sessions: close time minus this
+  max_fill_gap_minutes: 15     # no fill across a bar gap longer than this

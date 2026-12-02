@@ -1,1 +1,674 @@
-"""Bar-by-bar backtest simulation (Step 5)."""
+"""Bar-by-bar backtester (Step 5). Built so it cannot flatter a strategy.
+
+Rules (each has a test in tests/test_backtester.py):
+  * The strategy sees bars up to and including the current one only. Orders
+    fill at the NEXT bar's open, never the signal bar's close.
+  * Slippage (default 1 tick per side, against you) on market and stop fills.
+    Target (limit) fills have no slippage but need price to trade THROUGH the
+    target by 1 tick; they fill at the target price.
+  * Fees per contract per side from config/contracts.yaml.
+  * Stop and target in the same bar: the stop counts first.
+  * Stop gapped through: fills at the bar open (worse than the stop), plus
+    slippage.
+  * Forced flat at flat_time_ct (default 15:00 CT), and 5 minutes before the
+    close on early-close sessions. No entries from that time on.
+  * No position, and no pending order, survives a session end, so nothing is
+    held across a contract roll. A contract change inside a session raises.
+  * Excluded sessions are dropped before the run: no calls, no trades.
+  * Only data/processed/{es,nq}_1m_front.parquet. Holdout (2023+) is refused.
+  * P&L uses raw prices. Indicators get point-in-time back-adjusted prices.
+
+Usage:
+    python -m research.backtester --market nq --strategy example_dummy --seed 1
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import csv
+import importlib
+import inspect
+import json
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from strategies.base import BarContext, Signal, Strategy  # noqa: E402
+
+CHICAGO = ZoneInfo("America/Chicago")
+PROCESSED = ROOT / "data" / "processed"
+RESULTS = ROOT / "results" / "backtests"
+JOURNAL_CSV = ROOT / "journal" / "backtest_runs.csv"
+VERSION = "1.0.0"
+
+_ENTRY, _EXIT = 0, 1
+
+
+class HoldoutError(RuntimeError):
+    """Raised when anything touches the final holdout data."""
+
+
+# ---------------------------------------------------------------- config
+
+@dataclass
+class ContractSpec:
+    name: str
+    root: str
+    tick_size: float
+    point_value: float
+    fee_per_side: float
+
+    @property
+    def tick_value(self) -> float:
+        return self.tick_size * self.point_value
+
+
+@dataclass
+class EngineConfig:
+    slippage_ticks: int = 1
+    flat_time_ct: str = "15:00"
+    early_close_buffer_min: int = 5
+    max_fill_gap_min: int = 15
+    holdout_start: str = "2023-01-01"
+
+
+def load_yaml(name: str) -> dict:
+    with open(ROOT / "config" / name, encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def load_contract(name: str) -> ContractSpec:
+    c = load_yaml("contracts.yaml")["contracts"]
+    if name not in c:
+        raise ValueError(f"unknown contract {name!r}; have {sorted(c)}")
+    s = c[name]
+    return ContractSpec(name, s["root"], float(s["tick_size"]),
+                        float(s["point_value"]), float(s["fee_per_side"]))
+
+
+def default_engine_config() -> EngineConfig:
+    b = load_yaml("contracts.yaml")["backtest"]
+    return EngineConfig(
+        slippage_ticks=int(b["slippage_ticks_per_side"]),
+        flat_time_ct=str(b["flat_time_ct"]),
+        early_close_buffer_min=int(b["early_close_buffer_minutes"]),
+        max_fill_gap_min=int(b["max_fill_gap_minutes"]),
+        holdout_start=str(load_yaml("sessions.yaml")["holdout_start"]),
+    )
+
+
+# ---------------------------------------------------------------- data
+
+BAR_COLUMNS = ["ts_utc", "ts_chicago", "session_date", "open", "high", "low",
+               "close", "volume", "instrument_id", "is_roll", "adj_offset",
+               "excluded"]
+
+
+def load_market(market: str, start: str | None = None, end: str | None = None,
+                holdout_start: str = "2023-01-01"):
+    """Load ONLY {market}_1m_front.parquet (never *_holdout)."""
+    if market not in ("es", "nq"):
+        raise ValueError(f"market must be 'es' or 'nq', got {market!r}")
+    bars_path = PROCESSED / f"{market}_1m_front.parquet"
+    sess_path = PROCESSED / f"{market}_sessions.parquet"
+    for p in (bars_path, sess_path):
+        if "holdout" in p.name:
+            raise HoldoutError(f"refusing to load {p.name}")
+    if end is not None and pd.Timestamp(end) >= pd.Timestamp(holdout_start):
+        raise HoldoutError(f"end {end} is inside the holdout (>= {holdout_start})")
+    bars = pd.read_parquet(bars_path, columns=BAR_COLUMNS)
+    sessions = pd.read_parquet(sess_path)
+    if start is not None:
+        bars = bars[bars["session_date"] >= pd.Timestamp(start)]
+    if end is not None:
+        bars = bars[bars["session_date"] <= pd.Timestamp(end)]
+    return bars.reset_index(drop=True), sessions
+
+
+def _epoch_min(col: pd.Series) -> np.ndarray:
+    naive = col.dt.tz_convert("UTC").dt.tz_localize(None)
+    return naive.to_numpy().astype("datetime64[m]").astype(np.int64)
+
+
+def _local_minute_to_epoch(day: pd.Timestamp, minute_of_day: int) -> int:
+    d = day.to_pydatetime().replace(
+        hour=minute_of_day // 60, minute=minute_of_day % 60, tzinfo=CHICAGO)
+    return int(d.timestamp() // 60)
+
+
+@dataclass
+class Prepared:
+    arrays: dict
+    ts_min: np.ndarray
+    ct_min: np.ndarray
+    offset: np.ndarray
+    instrument: np.ndarray
+    starts: list
+    ends: list
+    dates: list
+    cutoffs: list
+    excluded_sessions: int
+    cutoff_kinds: list = field(default_factory=list)
+
+
+def prepare(bars: pd.DataFrame, sessions: pd.DataFrame | None,
+            cfg: EngineConfig) -> Prepared:
+    if bars.empty:
+        raise ValueError("no bars")
+    if bars["session_date"].max() >= pd.Timestamp(cfg.holdout_start):
+        raise HoldoutError(
+            f"bars reach {bars['session_date'].max().date()}, inside the "
+            f"holdout (>= {cfg.holdout_start}). Backtests must not use it.")
+    excl_sessions = int(bars.loc[bars["excluded"], "session_date"].nunique())
+    b = bars.loc[~bars["excluded"]].reset_index(drop=True)
+    if b.empty:
+        raise ValueError("all sessions excluded")
+
+    sd = b["session_date"].to_numpy().astype("datetime64[D]").astype(np.int64)
+    cuts = np.flatnonzero(np.diff(sd) != 0) + 1
+    starts = [0] + cuts.tolist()
+    ends = cuts.tolist() + [len(b)]
+    dates = [b["session_date"].iloc[s] for s in starts]
+
+    ts_min = _epoch_min(b["ts_utc"])
+    if (np.diff(ts_min) <= 0).any():
+        raise ValueError("bar timestamps must be strictly increasing")
+    ct_min = (b["ts_chicago"].dt.hour * 60 + b["ts_chicago"].dt.minute
+              ).to_numpy().astype(np.int16)
+    inst = b["instrument_id"].to_numpy()
+
+    # A contract change is only allowed on a session's first bar (a roll).
+    change = np.flatnonzero(inst[1:] != inst[:-1]) + 1
+    bad = set(change.tolist()) - set(starts)
+    if bad:
+        raise ValueError(
+            f"instrument_id changes inside a session at bar {min(bad)}: "
+            "a position could straddle a roll")
+
+    # Forced-flat time per session (UTC epoch minute).
+    h, m = cfg.flat_time_ct.split(":")
+    flat_min = int(h) * 60 + int(m)
+    early = {}
+    if sessions is not None and len(sessions):
+        e = sessions[sessions["closed_at_end"]]
+        for d, last in zip(e["session_date"], e["last_bar_ct"]):
+            early[pd.Timestamp(d)] = int(pd.Timestamp(last).timestamp() // 60) + 1
+    cutoffs, kinds = [], []
+    for d in dates:
+        c = _local_minute_to_epoch(pd.Timestamp(d), flat_min)
+        kind = "flat_time"
+        if pd.Timestamp(d) in early:
+            ec = early[pd.Timestamp(d)] - cfg.early_close_buffer_min
+            if ec < c:
+                c, kind = ec, "early_close"
+        cutoffs.append(c)
+        kinds.append(kind)
+
+    o = b["open"].to_numpy(dtype=np.float64)
+    arrays = {
+        "open": o,
+        "high": b["high"].to_numpy(dtype=np.float64),
+        "low": b["low"].to_numpy(dtype=np.float64),
+        "close": b["close"].to_numpy(dtype=np.float64),
+        "volume": b["volume"].to_numpy(),
+        "adj_open": np.empty_like(o), "adj_high": np.empty_like(o),
+        "adj_low": np.empty_like(o), "adj_close": np.empty_like(o),
+    }
+    return Prepared(arrays, ts_min, ct_min,
+                    b["adj_offset"].to_numpy(dtype=np.float64), inst,
+                    starts, ends, dates, cutoffs, excl_sessions, kinds)
+
+
+# ---------------------------------------------------------------- engine
+
+class _Pos:
+    __slots__ = ("side", "qty", "entry", "stop", "target", "tgt_trig",
+                 "stop_ticks", "entry_min", "entry_j", "sig_min",
+                 "slip_cost")
+
+
+@dataclass
+class Result:
+    trades: pd.DataFrame
+    daily: pd.DataFrame
+    summary: dict
+    counters: dict
+    prep: Prepared
+
+
+TRADE_COLS = ["session_date", "signal_bar_utc", "entry_utc", "exit_utc",
+              "entry_ct", "exit_ct", "side", "contracts", "entry_price",
+              "exit_price", "stop_price", "target_price", "exit_reason",
+              "gross_pnl", "fees", "slippage_cost", "net_pnl", "risk_usd",
+              "r_multiple", "entry_bar", "exit_bar"]
+
+
+def run_backtest(bars: pd.DataFrame, sessions: pd.DataFrame | None,
+                 strategy: Strategy, spec: ContractSpec,
+                 cfg: EngineConfig | None = None) -> Result:
+    cfg = cfg or default_engine_config()
+    prep = prepare(bars, sessions, cfg)
+    A = prep.arrays
+    tick, pv, fee = spec.tick_size, spec.point_value, spec.fee_per_side
+    slip = cfg.slippage_ticks * tick
+    slip_usd = cfg.slippage_ticks * tick * pv
+    max_gap = cfg.max_fill_gap_min
+
+    ctx = BarContext(A, tick)
+    on_bar = strategy.on_bar
+    trades: list[tuple] = []
+    daily: list[tuple] = []
+    ignored = cancelled = 0
+    basis = None
+    pos: _Pos | None = None
+
+    for s, (a, e, sdate, cutoff) in enumerate(
+            zip(prep.starts, prep.ends, prep.dates, prep.cutoffs)):
+        if pos is not None:  # cannot happen: positions are closed below
+            raise RuntimeError("position carried across a session boundary")
+
+        # Point-in-time back-adjustment: current contract == raw price.
+        off_now = prep.offset[a]
+        if basis is None or off_now != basis:
+            lo_i = 0 if basis is not None else a
+            basis = off_now
+        else:
+            lo_i = a
+        sh = prep.offset[lo_i:e] - basis
+        for k_raw, k_adj in (("open", "adj_open"), ("high", "adj_high"),
+                             ("low", "adj_low"), ("close", "adj_close")):
+            A[k_adj][lo_i:e] = A[k_raw][lo_i:e] + sh
+
+        strategy.on_session_start(sdate)
+        ctx.session_date = sdate
+        ctx.pos_side, ctx.pos_contracts, ctx.pos_entry = 0, 0, 0.0
+
+        o = A["open"][a:e].tolist()
+        h = A["high"][a:e].tolist()
+        lw = A["low"][a:e].tolist()
+        c = A["close"][a:e].tolist()
+        tm = prep.ts_min[a:e].tolist()
+        ct = prep.ct_min[a:e].tolist()
+        m = e - a
+
+        pending = None
+        day_real = day_min = day_fees = 0.0
+        day_trades = 0
+
+        def close_pos(px, reason, kk, slipped):
+            """Close `pos` at price px; return nothing, update day totals."""
+            nonlocal pos, day_real, day_min, day_fees, day_trades
+            p = pos
+            gross = (px - p.entry) * p.side * p.qty * pv
+            fees = fee * p.qty * 2
+            slc = p.slip_cost + (slip_usd * p.qty if slipped else 0.0)
+            net = gross - fees
+            risk = p.stop_ticks * tick * pv * p.qty
+            trades.append((sdate, p.sig_min, p.entry_min, tm[kk], p.side,
+                           p.qty, p.entry, px, p.stop, p.target, reason,
+                           gross, fees, slc, net, risk, net / risk,
+                           p.entry_j, a + kk))
+            day_real += gross - fee * p.qty  # entry fee was taken at entry
+            day_fees += fees
+            day_trades += 1
+            if day_real < day_min:
+                day_min = day_real
+            pos = None
+            ctx.pos_side, ctx.pos_contracts, ctx.pos_entry = 0, 0, 0.0
+
+        for k in range(m):
+            t = tm[k]
+            op = o[k]
+            # 1. forced flat
+            if pos is not None and t >= cutoff:
+                if t - cutoff <= max_gap:
+                    close_pos(op - pos.side * slip, "cutoff", k, True)
+                else:
+                    close_pos(c[k - 1] - pos.side * slip,
+                              "cutoff_lastclose", k - 1, True)
+                if pending is not None:
+                    cancelled += 1
+                    pending = None
+            # 2. execute the order sent at the previous bar's close
+            if pending is not None:
+                if pending[0] == _ENTRY:
+                    if t < cutoff and t - tm[k - 1] <= max_gap:
+                        _, side, qty, st, tg, sigm = pending
+                        px = op + side * slip
+                        p = _Pos()
+                        p.side, p.qty, p.entry = side, qty, px
+                        p.stop = px - side * st * tick
+                        p.stop_ticks = st
+                        p.target = None if tg is None else px + side * tg * tick
+                        p.tgt_trig = (None if tg is None
+                                      else p.target + side * tick)
+                        p.entry_min, p.entry_j, p.sig_min = t, a + k, sigm
+                        p.slip_cost = slip_usd * qty
+                        pos = p
+                        day_real -= fee * qty
+                        ctx.pos_side, ctx.pos_contracts = side, qty
+                        ctx.pos_entry = px
+                    else:
+                        cancelled += 1
+                else:  # flat signal
+                    if pos is not None:
+                        close_pos(op - pos.side * slip, "signal", k, True)
+                pending = None
+            # 3. stop / target inside this bar (stop first)
+            if pos is not None:
+                hi, lo = h[k], lw[k]
+                side = pos.side
+                worst = lo if side > 0 else hi
+                cand = day_real + (worst - pos.entry) * side * pos.qty * pv
+                if cand < day_min:
+                    day_min = cand
+                if side > 0:
+                    if lo <= pos.stop:
+                        gap = op < pos.stop
+                        close_pos((op if gap else pos.stop) - slip,
+                                  "stop_gap" if gap else "stop", k, True)
+                    elif pos.tgt_trig is not None and hi >= pos.tgt_trig:
+                        close_pos(pos.target, "target", k, False)
+                else:
+                    if hi >= pos.stop:
+                        gap = op > pos.stop
+                        close_pos((op if gap else pos.stop) + slip,
+                                  "stop_gap" if gap else "stop", k, True)
+                    elif pos.tgt_trig is not None and lo <= pos.tgt_trig:
+                        close_pos(pos.target, "target", k, False)
+            # 4. strategy decision at this bar's close
+            ctx.n = a + k + 1
+            ctx.ct_minute = ct[k]
+            ctx.ts_min = t
+            sig = on_bar(ctx)
+            if sig is not None:
+                sd_ = sig.side
+                if sd_ == "flat":
+                    if pos is not None:
+                        pending = (_EXIT,)
+                    else:
+                        ignored += 1
+                elif sd_ == "buy" or sd_ == "sell":
+                    if (sig.stop_ticks is None or sig.stop_ticks <= 0
+                            or int(sig.stop_ticks) != sig.stop_ticks):
+                        raise ValueError(
+                            "entry signal needs a positive integer "
+                            f"stop_ticks, got {sig.stop_ticks!r}")
+                    if sig.contracts < 1 or int(sig.contracts) != sig.contracts:
+                        raise ValueError(f"bad contracts {sig.contracts!r}")
+                    if (sig.target_ticks is not None
+                            and (sig.target_ticks <= 0
+                                 or int(sig.target_ticks) != sig.target_ticks)):
+                        raise ValueError(f"bad target_ticks {sig.target_ticks!r}")
+                    if pos is not None:
+                        ignored += 1
+                    else:
+                        pending = (_ENTRY, 1 if sd_ == "buy" else -1,
+                                   int(sig.contracts), int(sig.stop_ticks),
+                                   None if sig.target_ticks is None
+                                   else int(sig.target_ticks), t)
+                else:
+                    raise ValueError(f"unknown signal side {sd_!r}")
+        # end of session: nothing may be carried (roll safety)
+        if pending is not None:
+            cancelled += 1
+        if pos is not None:
+            close_pos(c[m - 1] - pos.side * slip, "cutoff_lastclose", m - 1, True)
+        daily.append((sdate, day_real, day_trades, day_fees, day_min))
+
+    return _build_result(trades, daily, prep, spec, cfg, strategy,
+                         {"ignored_signals": ignored, "cancelled_orders": cancelled})
+
+
+def _build_result(trades, daily, prep, spec, cfg, strategy, counters) -> Result:
+    cols = ["session_date", "signal_min", "entry_min", "exit_min", "side",
+            "contracts", "entry_price", "exit_price", "stop_price",
+            "target_price", "exit_reason", "gross_pnl", "fees",
+            "slippage_cost", "net_pnl", "risk_usd", "r_multiple",
+            "entry_bar", "exit_bar"]
+    t = pd.DataFrame(trades, columns=cols)
+
+    def utc(col):
+        return pd.to_datetime(t[col].to_numpy().astype("int64") * 60,
+                              unit="s", utc=True)
+    out = pd.DataFrame({"session_date": t["session_date"]})
+    out["signal_bar_utc"] = utc("signal_min")
+    out["entry_utc"] = utc("entry_min")
+    out["exit_utc"] = utc("exit_min")
+    out["entry_ct"] = out["entry_utc"].dt.tz_convert(CHICAGO)
+    out["exit_ct"] = out["exit_utc"].dt.tz_convert(CHICAGO)
+    for col in cols[4:]:
+        out[col] = t[col]
+    out["side"] = out["side"].map({1: "long", -1: "short"})
+    out = out[TRADE_COLS]
+    d = pd.DataFrame(daily, columns=["session_date", "net_pnl", "trades",
+                                     "fees", "min_intraday_pnl"])
+    summary = summarize(out, d, spec, cfg, strategy, prep)
+    return Result(out, d, summary, counters, prep)
+
+
+def summarize(trades: pd.DataFrame, daily: pd.DataFrame, spec: ContractSpec,
+              cfg: EngineConfig, strategy: Strategy, prep: Prepared) -> dict:
+    n = len(trades)
+    net = trades["net_pnl"]
+    wins, losses = net[net > 0], net[net < 0]
+    eq = daily["net_pnl"].cumsum()
+    dd = float((eq.cummax().clip(lower=0) - eq).max()) if len(eq) else 0.0
+    gl = -losses.sum()
+    return {
+        "backtester_version": VERSION,
+        "strategy": strategy.name, "strategy_version": strategy.version,
+        "strategy_params": strategy.params(),
+        "contract": spec.name, "tick_size": spec.tick_size,
+        "point_value": spec.point_value, "fee_per_side": spec.fee_per_side,
+        "fees_unverified": True,
+        "slippage_ticks_per_side": cfg.slippage_ticks,
+        "flat_time_ct": cfg.flat_time_ct,
+        "first_session": str(prep.dates[0].date()),
+        "last_session": str(prep.dates[-1].date()),
+        "sessions_run": len(daily), "sessions_excluded": prep.excluded_sessions,
+        "trades": n,
+        "net_profit": float(net.sum()),
+        "gross_profit": float(trades["gross_pnl"].sum()),
+        "fees": float(trades["fees"].sum()),
+        "slippage_cost": float(trades["slippage_cost"].sum()),
+        "win_rate": float((net > 0).mean()) if n else None,
+        "avg_win": float(wins.mean()) if len(wins) else None,
+        "avg_loss": float(losses.mean()) if len(losses) else None,
+        "profit_factor": float(wins.sum() / gl) if gl > 0 else None,
+        "expectancy_usd": float(net.mean()) if n else None,
+        "expectancy_r": float(trades["r_multiple"].mean()) if n else None,
+        "max_drawdown": dd,
+        "worst_day": float(daily["net_pnl"].min()) if len(daily) else None,
+        "worst_intraday": float(daily["min_intraday_pnl"].min()) if len(daily) else None,
+    }
+
+
+# ---------------------------------------------------------------- output
+
+def git_state() -> tuple[str, bool]:
+    try:
+        head = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                              cwd=ROOT, capture_output=True, text=True,
+                              check=True).stdout.strip()
+        dirty = bool(subprocess.run(
+            ["git", "status", "--porcelain", "--", "research", "strategies",
+             "config"], cwd=ROOT, capture_output=True, text=True,
+            check=True).stdout.strip())
+        return head, dirty
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown", True
+
+
+JOURNAL_FIELDS = ["run_id", "run_utc", "strategy", "strategy_version",
+                  "backtester_version", "market", "contract", "first_session",
+                  "last_session", "seed", "params", "slippage_ticks",
+                  "fee_per_side", "fees_unverified", "flat_time_ct",
+                  "code_commit", "code_dirty", "trades", "net_profit",
+                  "profit_factor", "max_drawdown", "runtime_s"]
+
+
+def append_journal(row: dict, path: Path = JOURNAL_CSV) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = not path.exists() or path.stat().st_size == 0
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=JOURNAL_FIELDS)
+        if new:
+            w.writeheader()
+        w.writerow({k: row.get(k, "") for k in JOURNAL_FIELDS})
+
+
+def write_inspect(res: Result, path: Path, n: int, seed: int = 0,
+                  context: int = 10) -> None:
+    """Print n random trades with the surrounding raw bars."""
+    A, p = res.prep.arrays, res.prep
+    tr = res.trades
+    lines = []
+    if len(tr) == 0:
+        path.write_text("no trades\n", encoding="utf-8")
+        return
+    pick = np.random.default_rng(seed).choice(len(tr), size=min(n, len(tr)),
+                                              replace=False)
+    for i in sorted(pick):
+        t = tr.iloc[i]
+        lo = max(0, int(t.entry_bar) - context)
+        hi = min(len(A["open"]), int(t.exit_bar) + context + 1)
+        lines.append(
+            f"=== trade {i}: {t.side} x{t.contracts} entry {t.entry_price} "
+            f"({t.entry_ct}) -> exit {t.exit_price} ({t.exit_ct}) "
+            f"{t.exit_reason} stop {t.stop_price} target {t.target_price} "
+            f"net {t.net_pnl:.2f}")
+        for j in range(lo, hi):
+            mark = ""
+            if j == int(t.entry_bar):
+                mark += " <-- ENTRY bar"
+            if j == int(t.exit_bar):
+                mark += " <-- EXIT bar"
+            ts = pd.Timestamp(int(p.ts_min[j]) * 60, unit="s", tz="UTC"
+                              ).tz_convert(CHICAGO)
+            lines.append(f"{ts:%Y-%m-%d %H:%M}  O {A['open'][j]:.2f}  "
+                         f"H {A['high'][j]:.2f}  L {A['low'][j]:.2f}  "
+                         f"C {A['close'][j]:.2f}{mark}")
+        lines.append("")
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def fmt_summary(run_id: str, s: dict, res: Result, runtime: float) -> str:
+    f = lambda v, p="{:,.2f}": "n/a" if v is None else p.format(v)
+    return "\n".join([
+        f"{run_id} | {s['first_session']}..{s['last_session']} | "
+        f"{s['sessions_run']} sessions ({s['sessions_excluded']} excluded)",
+        f"trades {s['trades']} | win rate {f(s['win_rate'] and s['win_rate'] * 100, '{:.1f}%')}"
+        f" | profit factor {f(s['profit_factor'])}",
+        f"net ${f(s['net_profit'])} | gross ${f(s['gross_profit'])} | "
+        f"fees ${f(s['fees'])} | slippage ${f(s['slippage_cost'])}",
+        f"expectancy ${f(s['expectancy_usd'])} / {f(s['expectancy_r'])}R | "
+        f"avg win ${f(s['avg_win'])} | avg loss ${f(s['avg_loss'])}",
+        f"max drawdown ${f(s['max_drawdown'])} | worst day ${f(s['worst_day'])}"
+        f" | worst intraday ${f(s['worst_intraday'])}",
+        f"WARNING fees are VERIFY placeholders (${s['fee_per_side']}/side "
+        f"{s['contract']}) | ignored signals {res.counters['ignored_signals']}"
+        f" | cancelled orders {res.counters['cancelled_orders']}"
+        f" | runtime {runtime:.1f}s",
+    ])
+
+
+def load_strategy(name: str, seed: int | None, params: dict) -> Strategy:
+    mod = importlib.import_module(f"strategies.{name}")
+    classes = [c for _, c in inspect.getmembers(mod, inspect.isclass)
+               if issubclass(c, Strategy) and c is not Strategy
+               and c.__module__ == mod.__name__]
+    if len(classes) != 1:
+        raise ValueError(f"strategies/{name}.py must define exactly one Strategy")
+    cls = classes[0]
+    kw = dict(params)
+    if seed is not None and "seed" in inspect.signature(cls.__init__).parameters:
+        kw["seed"] = seed
+    return cls(**kw)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--market", required=True, choices=["es", "nq"])
+    ap.add_argument("--contract", help="default: MES for es, MNQ for nq")
+    ap.add_argument("--strategy", required=True)
+    ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--param", action="append", default=[],
+                    help="strategy parameter key=value (repeatable)")
+    ap.add_argument("--start")
+    ap.add_argument("--end")
+    ap.add_argument("--slippage-ticks", type=int)
+    ap.add_argument("--flat-time")
+    ap.add_argument("--inspect", type=int, default=0,
+                    help="write N random trades with surrounding bars")
+    a = ap.parse_args(argv)
+
+    cfg = default_engine_config()
+    if a.slippage_ticks is not None:
+        cfg.slippage_ticks = a.slippage_ticks
+    if a.flat_time:
+        cfg.flat_time_ct = a.flat_time
+    cname = a.contract or load_yaml("contracts.yaml")["default_contract"][a.market]
+    spec = load_contract(cname)
+    if spec.root.lower() != a.market:
+        raise SystemExit(f"{cname} does not trade on market {a.market}")
+    params = {}
+    for kv in a.param:
+        k, v = kv.split("=", 1)
+        params[k] = ast.literal_eval(v)
+    strategy = load_strategy(a.strategy, a.seed, params)
+
+    t0 = time.perf_counter()
+    bars, sessions = load_market(a.market, a.start, a.end, cfg.holdout_start)
+    res = run_backtest(bars, sessions, strategy, spec, cfg)
+    runtime = time.perf_counter() - t0
+
+    now = datetime.now(timezone.utc)
+    run_id = (f"{now:%Y%m%d-%H%M%S}_{strategy.name}_{a.market}_{spec.name}"
+              f"_s{a.seed if a.seed is not None else 'na'}")
+    out = RESULTS / run_id
+    out.mkdir(parents=True, exist_ok=True)
+    res.trades.to_csv(out / "trades.csv", index=False)
+    res.daily.to_csv(out / "daily.csv", index=False)
+    summary = dict(res.summary, run_id=run_id, market=a.market, seed=a.seed,
+                   counters=res.counters, runtime_s=round(runtime, 2))
+    (out / "summary.json").write_text(json.dumps(summary, indent=2),
+                                      encoding="utf-8")
+    if a.inspect:
+        write_inspect(res, out / "inspect.txt", a.inspect)
+
+    commit, dirty = git_state()
+    append_journal({
+        "run_id": run_id, "run_utc": now.isoformat(timespec="seconds"),
+        "strategy": strategy.name, "strategy_version": strategy.version,
+        "backtester_version": VERSION, "market": a.market,
+        "contract": spec.name, "first_session": summary["first_session"],
+        "last_session": summary["last_session"], "seed": a.seed,
+        "params": json.dumps(strategy.params(), sort_keys=True),
+        "slippage_ticks": cfg.slippage_ticks, "fee_per_side": spec.fee_per_side,
+        "fees_unverified": True, "flat_time_ct": cfg.flat_time_ct,
+        "code_commit": commit, "code_dirty": dirty,
+        "trades": summary["trades"], "net_profit": round(summary["net_profit"], 2),
+        "profit_factor": "" if summary["profit_factor"] is None
+        else round(summary["profit_factor"], 4),
+        "max_drawdown": round(summary["max_drawdown"], 2),
+        "runtime_s": round(runtime, 2),
+    })
+    print(fmt_summary(run_id, summary, res, runtime))
+    print(f"files: {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

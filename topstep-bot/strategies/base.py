@@ -1,4 +1,9 @@
-"""The interface every strategy follows."""
+"""The interface every strategy follows.
+
+A strategy is called once per closed bar with a BarContext. The context only
+exposes data up to and including the current bar. The backtester fills any
+order the strategy requests at the NEXT bar's open.
+"""
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Literal, Optional
@@ -6,15 +11,99 @@ from typing import Literal, Optional
 
 @dataclass
 class Signal:
+    """An order request, sent at the close of a bar.
+
+    buy / sell : open a position. stop_ticks is required.
+    flat       : close the open position (ignored when flat).
+    Entry signals while a position is open are ignored.
+    stop_ticks / target_ticks are distances from the actual fill price.
+    """
     side: Literal["buy", "sell", "flat"]
-    contracts: int = 0
-    stop: Optional[float] = None
-    target: Optional[float] = None
+    contracts: int = 1
+    stop_ticks: Optional[int] = None
+    target_ticks: Optional[int] = None
+
+
+class BarContext:
+    """Read-only view of the market up to and including the current bar.
+
+    The array properties return slices that end at the current bar. They are
+    the only way to read market data, so a strategy cannot see the future.
+
+    Raw arrays      : open high low close volume (real contract prices).
+    Adjusted arrays : adj_open adj_high adj_low adj_close. Point-in-time
+        back-adjusted: the current contract equals its raw price and older
+        bars are shifted by roll gaps up to NOW only. Use these for
+        indicators, never for fills or P&L.
+    Scalars         : ct_minute (Chicago minute of day, current bar open),
+        ts_min (UTC epoch minute, current bar open), session_date,
+        pos_side (+1 long, -1 short, 0 flat), pos_contracts, pos_entry
+        (average fill price, 0.0 when flat), tick_size.
+    """
+    __slots__ = (
+        "_a", "n", "ct_minute", "ts_min", "session_date",
+        "pos_side", "pos_contracts", "pos_entry", "tick_size",
+    )
+
+    def __init__(self, arrays: dict, tick_size: float):
+        self._a = arrays
+        self.n = 0
+        self.ct_minute = 0
+        self.ts_min = 0
+        self.session_date = None
+        self.pos_side = 0
+        self.pos_contracts = 0
+        self.pos_entry = 0.0
+        self.tick_size = tick_size
+
+    @property
+    def open(self):
+        return self._a["open"][: self.n]
+
+    @property
+    def high(self):
+        return self._a["high"][: self.n]
+
+    @property
+    def low(self):
+        return self._a["low"][: self.n]
+
+    @property
+    def close(self):
+        return self._a["close"][: self.n]
+
+    @property
+    def volume(self):
+        return self._a["volume"][: self.n]
+
+    @property
+    def adj_open(self):
+        return self._a["adj_open"][: self.n]
+
+    @property
+    def adj_high(self):
+        return self._a["adj_high"][: self.n]
+
+    @property
+    def adj_low(self):
+        return self._a["adj_low"][: self.n]
+
+    @property
+    def adj_close(self):
+        return self._a["adj_close"][: self.n]
 
 
 class Strategy(ABC):
     name: str = "base"
+    version: str = "0.0.0"
+
+    def params(self) -> dict:
+        """Parameters written to the run journal. Override."""
+        return {}
+
+    def on_session_start(self, session_date) -> None:
+        """Called before the first bar of each non-excluded session."""
 
     @abstractmethod
-    def on_bar(self, bar: dict) -> Optional[Signal]:
-        """Called once per closed bar. Return a Signal or None."""
+    def on_bar(self, ctx: BarContext) -> Optional[Signal]:
+        """Called once per closed bar, also while in a position."""
