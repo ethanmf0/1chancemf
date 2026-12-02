@@ -1,0 +1,39 @@
+# Backlog (planned work, not started)
+
+## Multi-account skeleton (agreed 2026-12-02)
+
+Build after Steps 1-8 are verified; the user wants the infrastructure in
+place before a second strategy exists. Ask Claude (chat) for the brief.
+
+Build now (no TopstepX unknowns):
+- Portfolio: owns the ONE broker connection, the shared data feed and the
+  TradingBot instances; has the final say on every order.
+- TradingBot: account + strategy + its own risk limits, counters and
+  journal. Strategy set at creation, never swapped while running; one
+  strategy object per bot. Bots only PROPOSE orders.
+- config/portfolio.yaml lists the bots (account, strategy id, risk file).
+- Cross-account hedge guard: ES/NQ/MES/MNQ are one correlated group; all
+  open positions in a group must point the same way across all accounts
+  (Topstep bans cross-account hedging, help.topstep.com article 13747047).
+  Groups configurable.
+- FakeBroker extended to several accounts.
+- Failure isolation: one bot erroring halts only that bot and alerts.
+- Refuse any strategy id without a PASS verdict in journal/validation_runs.csv.
+- Key test: a one-bot portfolio gives exactly the backtester's trades
+  (existing parity must still hold). Test that conflicting long/short
+  across accounts is always refused.
+
+Later (needs real API / more strategies):
+- Real multi-account handling in api_client.py (login, account ids, limits).
+- Correlation groups for other asset classes (gold, crude, Treasuries).
+- Combined portfolio Topstep simulation (how often accounts fail together,
+  daily P&L correlation between strategies).
+
+## Extra validation tests (proposed 2026-12-02, not yet briefed)
+
+Step 7 exam: delay test (enter 1 bar late), fake/shuffled-data test,
+profit-concentration test (drop best 5% trades / best year), regime
+breakdown, bootstrap confidence interval (lower bound > 0), count all
+ideas tried (deflated Sharpe), probability of backtest overfitting for
+grids, +-1 tick price noise test. Live system: decay alarm vs backtest
+range. More markets (RTY, YM) from remaining Databento credit.
