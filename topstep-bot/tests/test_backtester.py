@@ -330,7 +330,7 @@ def test_contract_yaml_values():
     assert [c[n].point_value for n in ("ES", "MES", "NQ", "MNQ")] == [50, 5, 20, 2]
     assert all(x.tick_size == 0.25 for x in c.values())
     assert c["NQ"].tick_value == 5.0 and c["MNQ"].tick_value == 0.5
-    assert [c[n].fee_per_side for n in ("ES", "NQ", "MES", "MNQ")] == [2.5, 2.5, 0.75, 0.75]
+    assert [c[n].fee_per_side for n in ("ES", "NQ", "MES", "MNQ")] == [1.89, 1.89, 0.61, 0.61]
     assert bt.load_yaml("contracts.yaml")["default_contract"] == {"es": "MES", "nq": "MNQ"}
 
 
@@ -360,7 +360,7 @@ def test_summary_stats_and_r_multiple():
     assert s["net_profit"] == 20.0 and s["expectancy_usd"] == 10.0
     assert s["expectancy_r"] == 0.0 and s["avg_win"] == 40.0 and s["avg_loss"] == -20.0
     assert s["max_drawdown"] == 20.0 and s["worst_day"] == -20.0
-    assert s["fees_unverified"] is True
+    assert s["fees_unverified"] is True        # CFG has no fees_verified date
 
 
 def test_min_intraday_pnl_counts_unrealised_dip():
@@ -427,7 +427,7 @@ def test_cli_writes_files_and_journal(tmp_path, monkeypatch):
     for f in ("trades.csv", "daily.csv", "summary.json", "inspect.txt"):
         assert (run_dir / f).exists()
     s = json.loads((run_dir / "summary.json").read_text())
-    assert s["contract"] == "MNQ" and s["fees_unverified"] is True
+    assert s["contract"] == "MNQ" and s["fees_unverified"] is False
     assert (tmp_path / "j.csv").read_text().count("\n") == 2
 
 
@@ -582,3 +582,16 @@ def test_min_intraday_pnl_still_uses_bar_extreme_when_not_stopped():
     res, _ = run(make_bars(rows), {2: buy(40, 8)})
     assert res.trades.iloc[0].exit_reason == "target"
     assert res.daily.min_intraday_pnl.iloc[0] == pytest.approx(-2.5 - 25.0)
+
+
+def test_fees_unverified_comes_from_config():
+    cfg = EngineConfig(**{**CFG.__dict__, "fees_verified": "2026-12-02"})
+    res, _ = run(make_bars(flat(9)), {2: buy(), 5: Signal("flat")}, cfg=cfg)
+    assert res.summary["fees_unverified"] is False
+    assert res.summary["fees_verified"] == "2026-12-02"
+    assert "fees verified 2026-12-02" in bt.fmt_summary("r", res.summary, res, 0.0)
+    res, _ = run(make_bars(flat(9)), {2: buy(), 5: Signal("flat")})
+    assert res.summary["fees_unverified"] is True
+    assert "VERIFY placeholders" in bt.fmt_summary("r", res.summary, res, 0.0)
+    real = bt.default_engine_config()
+    assert real.fees_verified == "2026-12-02"

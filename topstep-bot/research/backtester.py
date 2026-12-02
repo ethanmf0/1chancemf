@@ -81,6 +81,7 @@ class EngineConfig:
     early_close_buffer_min: int = 5
     max_fill_gap_min: int = 15
     holdout_start: str = "2023-01-01"
+    fees_verified: str | None = None  # date fees were checked; None = placeholder
 
 
 def load_yaml(name: str) -> dict:
@@ -105,6 +106,8 @@ def default_engine_config() -> EngineConfig:
         early_close_buffer_min=int(b["early_close_buffer_minutes"]),
         max_fill_gap_min=int(b["max_fill_gap_minutes"]),
         holdout_start=str(load_yaml("sessions.yaml")["holdout_start"]),
+        fees_verified=(None if b.get("fees_verified") is None
+                       else str(b["fees_verified"])),
     )
 
 
@@ -482,7 +485,8 @@ def summarize(trades: pd.DataFrame, daily: pd.DataFrame, spec: ContractSpec,
         "strategy_params": strategy.params(),
         "contract": spec.name, "tick_size": spec.tick_size,
         "point_value": spec.point_value, "fee_per_side": spec.fee_per_side,
-        "fees_unverified": True,
+        "fees_unverified": cfg.fees_verified is None,
+        "fees_verified": cfg.fees_verified,
         "slippage_ticks_per_side": cfg.slippage_ticks,
         "flat_time_ct": cfg.flat_time_ct,
         "first_session": str(prep.dates[0].date()),
@@ -575,6 +579,8 @@ def write_inspect(res: Result, path: Path, n: int, seed: int = 0,
 
 
 def fmt_summary(run_id: str, s: dict, res: Result, runtime: float) -> str:
+    fee_note = ("WARNING fees are VERIFY placeholders" if s["fees_unverified"]
+                else f"fees verified {s['fees_verified']}")
     f = lambda v, p="{:,.2f}": "n/a" if v is None else p.format(v)
     return "\n".join([
         f"{run_id} | {s['first_session']}..{s['last_session']} | "
@@ -587,7 +593,7 @@ def fmt_summary(run_id: str, s: dict, res: Result, runtime: float) -> str:
         f"avg win ${f(s['avg_win'])} | avg loss ${f(s['avg_loss'])}",
         f"max drawdown ${f(s['max_drawdown'])} | worst day ${f(s['worst_day'])}"
         f" | worst intraday ${f(s['worst_intraday'])}",
-        f"WARNING fees are VERIFY placeholders (${s['fee_per_side']}/side "
+        f"{fee_note} (${s['fee_per_side']}/side "
         f"{s['contract']}) | ignored signals {res.counters['ignored_signals']}"
         f" | cancelled orders {res.counters['cancelled_orders']}"
         f" | runtime {runtime:.1f}s",
@@ -667,7 +673,8 @@ def main(argv=None) -> int:
         "last_session": summary["last_session"], "seed": a.seed,
         "params": json.dumps(strategy.params(), sort_keys=True),
         "slippage_ticks": cfg.slippage_ticks, "fee_per_side": spec.fee_per_side,
-        "fees_unverified": True, "flat_time_ct": cfg.flat_time_ct,
+        "fees_unverified": summary["fees_unverified"],
+        "flat_time_ct": cfg.flat_time_ct,
         "code_commit": commit, "code_dirty": dirty,
         "trades": summary["trades"], "net_profit": round(summary["net_profit"], 2),
         "profit_factor": "" if summary["profit_factor"] is None
