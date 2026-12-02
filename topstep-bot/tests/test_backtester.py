@@ -595,3 +595,25 @@ def test_fees_unverified_comes_from_config():
     assert "VERIFY placeholders" in bt.fmt_summary("r", res.summary, res, 0.0)
     real = bt.default_engine_config()
     assert real.fees_verified == "2026-12-02"
+
+
+def test_run_backtest_equals_prepare_plus_run_prepared_and_prep_is_reusable():
+    bars = _walk()
+
+    def fresh():
+        return DummyStrategy(seed=3, entry_prob=0.05, window_start_ct=0,
+                             window_end_ct=1440)
+    direct = run_backtest(bars, None, fresh(), SPEC, CFG)
+    prep = bt.prepare(bars, None, CFG)
+    split = bt.run_prepared(prep, fresh(), SPEC, CFG)
+    again = bt.run_prepared(prep, fresh(), SPEC, CFG)       # same prep, 2nd run
+    assert len(direct.trades) > 5
+    for other in (split, again):
+        pd.testing.assert_frame_equal(direct.trades, other.trades)
+        pd.testing.assert_frame_equal(direct.daily, other.daily)
+        assert direct.summary["net_profit"] == other.summary["net_profit"]
+        assert direct.counters == other.counters
+    # a different slippage on the same prep changes prices, not the schedule
+    cfg2 = EngineConfig(**{**CFG.__dict__, "slippage_ticks": 2})
+    wide = bt.run_prepared(prep, fresh(), SPEC, cfg2)
+    assert wide.summary["net_profit"] < direct.summary["net_profit"]

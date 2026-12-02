@@ -1,0 +1,36 @@
+# Validation exam settings (research/validation.py). Thresholds live here,
+# not in code. Periods are fixed: write them down once, never move them.
+
+periods:
+  development: {start: "2010-06-07", end: "2018-12-31"}   # ideas, tuning
+  validation:  {start: "2019-01-01", end: "2022-12-31"}   # gates; no re-tuning
+  # Holdout is 2023+ (config/sessions.yaml holdout_start). Never loaded here.
+  warmup_calendar_days: 60   # bars before a period start run the strategy
+                             # (indicator warm-up); trades there are ignored
+
+defaults:
+  contracts: 10             # micros the gate dollar figures are scaled to
+  dll: false                # Topstep daily-loss-limit mode in the economics gate
+  null_seeds: 100
+  null_seed_start: 1
+  null_bootstrap_paths: 1000
+  bootstrap_seed: 1
+  block: 5
+  timeout: 60
+  horizon: 120
+
+gates:
+  g0_min_trades: 100
+  g2_alpha: 0.05
+  g2_alpha_adjust: bonferroni     # bonferroni: alpha / family validation runs
+                                  # (including this one). none: keep alpha.
+  g3: {slippage_ticks: 2, fee_multiplier: 1.5}
+  g4:
+    steps: [-0.20, -0.10, 0.10, 0.20]
+    min_share_profitable: 0.70
+    max_drop_of_base_net: 0.50    # a variation below (1 - this) x base net fails
+  g5_null_percentile: 95
+  null_realised_min_ratio: 0.90   # warn if null trades / target trades < this
+  walk_forward: {train_years: 3, test_years: 1, step_years: 1}
+
+family_warn_after_runs: 3

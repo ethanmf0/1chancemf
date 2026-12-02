@@ -101,6 +101,12 @@ class Strategy(ABC):
         """Parameters written to the run journal. Override."""
         return {}
 
+    @classmethod
+    def param_grid(cls) -> Optional[dict]:
+        """Parameter -> list of values to tune over in walk-forward testing.
+        None (default) means no grid: walk-forward is skipped."""
+        return None
+
     def on_session_start(self, session_date) -> None:
         """Called before the first bar of each non-excluded session."""
 

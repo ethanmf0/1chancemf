@@ -263,7 +263,17 @@ def run_backtest(bars: pd.DataFrame, sessions: pd.DataFrame | None,
                  strategy: Strategy, spec: ContractSpec,
                  cfg: EngineConfig | None = None) -> Result:
     cfg = cfg or default_engine_config()
-    prep = prepare(bars, sessions, cfg)
+    return run_prepared(prepare(bars, sessions, cfg), strategy, spec, cfg)
+
+
+def run_prepared(prep: Prepared, strategy: Strategy, spec: ContractSpec,
+                 cfg: EngineConfig) -> Result:
+    """Run one strategy on data already passed through prepare().
+
+    prepare() depends on flat time, early-close buffer and holdout only, not
+    on slippage, fees or the strategy, so one Prepared can serve many runs
+    (validation reuses it for the null runs, stress and sensitivity).
+    """
     A = prep.arrays
     tick, pv, fee = spec.tick_size, spec.point_value, spec.fee_per_side
     slip = cfg.slippage_ticks * tick
