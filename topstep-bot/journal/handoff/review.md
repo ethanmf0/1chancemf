@@ -1,50 +1,46 @@
-# Review: mkt_intraday_mom plan (journal/handoff/plan.md)
+# Review: orb_tr plan (journal/handoff/plan.md)
 
-Reviewed 2026-12-02 by Claude (Build chat). Plan approved. Build it.
-The brief is now in journal/handoff/archive/2026-12-02_mom_brief.md and
-still applies.
+Reviewed 2026-12-02 by Claude (Build chat), approved by Ethan. Plan
+approved with the answers below. Build it. The brief is in
+journal/handoff/archive/2026-12-02_orb_brief.md and still applies.
 
-Good call on storing bar indices rather than prices (point-in-time
-adjusted arrays shift at rolls). Keep the test that proves it.
+Good catch on early closes: this one would have broken rule 7 silently.
 
 ## Answers
 
-1. Log the 2-tick slippage runs to backtest_runs.csv too: yes. In the
-   result, state clearly that 48 parameter combinations were tried and
-   the other 48 rows are the same combinations at 2-tick slippage.
-2. Market-specific stops: option (a). Constructor takes market and
-   stop_level; param_grid() = {variant, T, stop_level: [0, 1, 2, 3]};
-   ES 8/12/16/24, NQ 24/40/60/80; params() records market, stop_level
-   and the resolved stop_ticks. One strategy id per market when we
-   register later (same family, so Bonferroni still counts both).
-   Sensitivity (G4) later will vary stop_ticks around the chosen value,
-   not stop_level; put stop_ticks min/max in the plan for the registry
-   when we get there (ES 4-40, NQ 12-120).
-3. 08:30 bar must exist exactly for variant B; 5-minute tolerance only
-   for the 15:00 references: yes.
-4. Lenient volatility window (last 20 VALID returns): yes, but those 20
-   must come from within the last 30 sessions; otherwise no trade. Test
-   both cases.
-5. 1 contract, fixed: yes.
-6. research/run_mom_grid.py as a separate research script: yes. It must
-   only call the backtester's public functions, refuse any date after
-   2018-12-31, and write its combined table to
-   results/mom_grid/<run_id>/grid.csv plus the summary in result.md.
+1. Early closes: option (b), not (a). Approved infrastructure change:
+   add the session's effective cutoff to BarContext, e.g.
+   `ctx.cutoff_ct_minute` (Chicago minute of day at which the
+   backtester/bot stops entries and flattens for this session: 15:00
+   normally, close minus the early-close buffer on early-close days),
+   set by BOTH the backtester and live/run_bot (FakeBroker replay) from
+   the same code path, so parity holds.
+   Why not (a): strategies should not read data files. In validation,
+   make_strategy builds the strategy from registered params only, so a
+   file-path or dates argument would be lost there, and live would need
+   a second mechanism. One field set by the engine works everywhere.
+   Live: when the real client exists it sets the field from the
+   calendar_file in config/live.yaml (already an open item).
+   Strategy rule 7 becomes: no signal if ctx.cutoff_ct_minute < 900.
+   Requirements for this change:
+   - Regression: the seed-1 dummy runs (nq, es, 2010-2022) and one
+     mkt_intraday_mom grid point stay byte-identical (trades.csv,
+     daily.csv). Run these as checks, not logged to the journal.
+   - Tests: cutoff field correct on a normal day, an old 15:15-close day
+     (still 900) and an early-close day, in the backtester and in replay.
+   - Keep the change minimal; nothing else in the engine changes.
+2. Missing window bars: require at least half of the window's bars,
+   rounded up (P=1: 1, P=2: 1, P=5: 3, P=10: 5, P=15: 8), including the
+   08:30 bar; otherwise no trade that day. A fixed rule, not a parameter.
+   Report how many days each P skips for this reason (thin pre-2013 NQ
+   data will show up here).
+3. Signal search starts at the next bar present after the window: yes.
+4. One-direction flag as described: yes.
+5. run_mom_grid.py as a thin wrapper: yes. Not re-running the 96 mom
+   runs: correct.
 
-## Additions
+## Reminders
 
-- Live warm-up need: add one line to live/api_client.py's notes and to
-  journal/backlog.md: "the real client must replay at least 30 prior
-  sessions of bars before trading, for stateful strategies such as
-  mkt_intraday_mom". No other live changes.
-- In the result, include for the best 3 grid points per market: trades
-  per year, the share of profit from the best 5% of trades, and net by
-  year (2010-2018). This shows whether the result depends on one year or
-  a few trades.
-
-## Reminders from the brief
-
-Stop and report, do not tune, if: fewer than 100 dev trades anywhere,
-too-good results (expectancy > 0.3R or PF > 1.5 across most of the grid),
-or anything ambiguous. No 2019+ data. No registration or validation in
-this round. Commit after each task, do not push.
+Development dates only, no registration or validation, stop and report
+instead of tuning, commit after each task, do not push. In the result,
+report the early-close skips and the missing-window-bar skips per P.

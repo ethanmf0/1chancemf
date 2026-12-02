@@ -1,199 +1,225 @@
-# Result: mkt_intraday_mom 1.0.0, development grid
+# Result: orb_tr 1.0.0 (timely opening range breakout), development grid
 
 Built and run 2026-12-02. Development period only (2010-06-07 to 2018-12-31).
-No validation run, no registration, nothing pushed. Full test suite: 229 passed
-(28 new).
+No validation run, no registration, nothing pushed. Full test suite: 260
+passed (31 new for this round).
 
 ## Short answer
 
-None of the 48 combinations has a usable edge, and none is worth registering.
-47 of 48 lose money at the standard 1 tick of slippage. The only positive ones
-are NQ variant B with T=1.0 and stop 60 or 80 ticks (net +$350 over 437 trades,
-profit factor 1.10), and they turn negative at 2 ticks of slippage. Their profit
-is concentrated: 78% of it comes from one day and the best 5% of trades make
-580% of it, and 2018 alone is +$1,063 while 2010-2017 sum to -$713. That is
-noise-level, not a result.
+None of the 40 combinations has a usable edge, and none is worth registering.
 
-The stop-and-report conditions did not trip: every grid point has at least 382
-trades, nothing looks too good (best expectancy +0.027R, best profit factor
-1.10), and variant B with T=0 loses in every year on ES, and on NQ it is positive
-only in 2015 (stops 60 and 80, +$92 and +$124) and in 2018 (stops 40, 60 and 80,
-up to +$825), so there is no big edge in a flat year.
+- ES: all 20 combinations lose money, before costs as well (gross P&L is
+  negative in every one).
+- NQ: 11 of 20 have a positive GROSS result (before fees and slippage),
+  but costs turn 19 of 20 negative at 1 tick, and all 20 are negative at 2
+  ticks.
+- The only positive combination, NQ P=1 stop 80 ticks (net +$578 over 2,127
+  trades, profit factor 1.01), is noise: one day makes 97% of the profit, the
+  best 5% of trades make 3,070% of it, 2018 alone is +$2,485 while 2010-2013
+  is -$1,337, and the profit comes entirely from shorts (long -$80, short
+  +$658). It is the one flag the runner raised (ONE DIRECTION).
+- Bull-market check: longs do not beat shorts. Summed over the grid, longs lose
+  $69,545 and shorts $94,343 on ES; on NQ longs lose $27,453 and shorts $21,367.
+- Paper-overlap check: 2010-2013 (overlaps the paper's sample) loses in all
+  40 combinations; 2014-2018 (independent) loses in 37 of 40 (the three
+  positive ones are NQ P=1 stop 60 and 80 and NQ P=2 stop 80). Neither
+  sub-period supports the paper.
 
-## Counting the runs (for the Bonferroni family count)
+The stop-and-report conditions did not trip apart from the one-direction flag
+above: every combination has at least 2,122 trades, and nothing looks too
+good (best expectancy +0.007R, best profit factor 1.01).
 
-48 parameter combinations were tried: 2 variants x 3 T x 4 stop levels x 2
-markets. The other 48 rows in journal/backtest_runs.csv are the SAME 48
-combinations again at 2-tick slippage (slippage_ticks = 2), not new
-combinations. 96 rows in total. The run ids start with 20261202-221741 and end
-in _sl1 or _sl2.
+## Counting the runs
+
+40 combinations were tried: 5 P x 4 stop levels x 2 markets. The other 40
+rows in journal/backtest_runs.csv are the SAME combinations at 2-tick slippage
+(slippage_ticks = 2). 80 rows in total, run ids starting 20261202-230343_orb_tr.
+These are development runs, not validation looks.
+
+## Skipped days (per market, every stop level gives the same counts)
+
+Out of 2,192 development sessions per market:
+
+| P | early close | missing 08:30 bar | too few window bars | zero range | no break by 14:29 | signal days |
+|---|---|---|---|---|---|---|
+| 1 | 65 | 0 | 0 | 0 | 0 | 2,127 |
+| 2 | 65 | 0 | 0 | 0 | 0 | 2,127 |
+| 5 | 65 | 0 | 0 | 0 | 0 | 2,127 |
+| 10 | 65 | 0 | 0 | 0 | ES 3, NQ 0 | ES 2,124, NQ 2,127 |
+| 15 | 65 | 0 | 0 | 0 | ES 5, NQ 5 | 2,122 |
+
+The window-bar rule never skipped a day, even on pre-2013 NQ: the 08:30 to
+08:44 bars are always present in this data. Almost every eligible day breaks
+one side before 14:29, so the strategy trades nearly every day.
 
 ## Files changed
 
-- strategies/mkt_intraday_mom.py (new): class MktIntradayMom, version 1.0.0.
-- tests/test_mkt_intraday_mom.py (new, 22 tests).
-- research/run_mom_grid.py (new): the grid runner. Uses only the backtester's
-  public functions (load_market, prepare, run_prepared, append_journal,
-  git_state, default_engine_config, load_contract). Refuses any end date after
-  2018-12-31 before loading data. Output: results/mom_grid/20261202-221741/
-  grid.csv, yearly.csv, summary.txt (results/ is gitignored).
-- tests/test_run_mom_grid.py (new, 6 tests).
-- live/api_client.py: one note line (30-session warm-up).
-- journal/backlog.md: the same warm-up note.
-- journal/backtest_runs.csv: the 96 rows.
-- Not touched: backtester, topstep_sim, validation, live code, config.
+Task 1, the approved infrastructure change (commit 4f525f5):
+- strategies/base.py: BarContext.cutoff_ct_minute (None outside an engine).
+- research/backtester.py: Prepared.cutoff_ct and cutoff_ct_minutes() (the
+  one conversion from the UTC cutoff to a Chicago minute of day); the engine
+  sets ctx.cutoff_ct_minute at each session start. Nothing else changed.
+- live/fake_broker.py: SessionInfo.cutoff_ct_minute from Prepared.cutoff_ct.
+- live/run_bot.py: the bot copies it into its context (session start and
+  mid-session resume).
+- tests/test_cutoff_field.py (new, 4 tests).
+- Regression, run as a check and not logged: the seed-1 dummy on NQ and ES
+  2010-2022 and mkt_intraday_mom NQ B T=1.0 stop 60 (2010-06-07..2018-12-31):
+  trades.csv and daily.csv byte-identical before and after.
+- In 2010-2018 the cutoff is 900 on 2,127 sessions per market and earlier
+  on 65. The early-close values are 715, 730, 625, 490, 491, 505, 716 and
+  731 (11:55, 12:10, 10:25, 08:10, 08:11, 08:25, 11:56 and 12:11).
 
-## Tests (tests/test_mkt_intraday_mom.py)
+Task 2:
+- strategies/orb_tr.py (new): class OrbTr, version 1.0.0. Also skip_counts()
+  (sessions per status, for the report; not part of the trading rule).
+- tests/test_orb_tr.py (new, 26 tests).
 
-- test_the_only_signal_is_at_the_1429_close_and_it_fills_at_the_1430_open
-  (also: stop attached, no target, exit at the 15:00 cutoff)
-- test_signal_carries_the_stop_and_no_target_and_one_contract
-- test_the_decision_uses_no_bar_after_1429 (A and B; look-ahead: every bar
-  after 14:29 changed and extra sessions added, decision identical)
-- test_variant_a_uses_the_previous_15_00_reference_variant_b_uses_the_0830_open
-- test_returns_use_adjusted_prices_across_a_roll (proves a price stored earlier
-  would give a different, wrong return: the test you asked to keep)
-- test_the_volatility_window_is_on_adjusted_prices_across_a_roll
-- test_filter_threshold_and_t_zero
-- test_filter_is_on_the_absolute_return_and_short_side
-- test_zero_signal_is_no_trade
-- test_fewer_than_20_prior_returns_means_no_trade_even_with_t_zero
-- test_missing_references_inside_the_window_lenient_but_capped_at_30_sessions
-  (both cases: 20 valid returns found inside 30 sessions; fewer than 20 inside
-  30 sessions, older valid ones ignored)
-- test_missing_1429_bar_means_no_trade
-- test_variant_b_needs_the_exact_0830_bar
-- test_the_15_00_reference_may_be_up_to_5_minutes_back_not_more
-- test_early_close_session_never_trades
-- test_a_repeated_session_start_is_idempotent
-- test_without_prior_sessions_there_is_no_trade
+Task 3:
+- research/run_grid.py (new): the generic grid runner (strategy and grid from
+  param_grid(), `market` added; dates outside 2010-06-07..2018-12-31 refused
+  before loading data; public backtester functions only; every run logged at
+  1 and 2 ticks). Adds gross, long/short, 2010-2013 / 2014-2018 nets,
+  skip counts and the one-direction flag. Output:
+  results/grid/<strategy>/<run_id>/grid.csv, yearly.csv, summary.txt.
+- research/run_mom_grid.py: now a thin wrapper (`run_grid --strategy
+  mkt_intraday_mom`). The grid order is unchanged (variant, T, stop_level).
+  The 96 mom runs were not re-run.
+- tests/test_run_grid.py (new, 7 tests) replaces tests/test_run_mom_grid.py
+  (its tests moved and generalised). It includes a reproducibility test: one mom
+  combination over 2018-01..06 through run_grid equals a direct backtest. That
+  test uses a capture list instead of the journal, so nothing is logged.
+
+Task 4: journal/backtest_runs.csv (80 rows). Output in
+results/grid/orb_tr/20261202-230343/ (gitignored, this computer only).
+
+Not touched: topstep_sim, validation, risk manager, executor, config.
+
+## Tests
+
+tests/test_cutoff_field.py:
+- test_cutoff_ct_minutes_converts_utc_epoch_minutes_to_chicago
+- test_backtester_sets_the_cutoff_field_each_session (normal winter day 900,
+  normal summer day 900, old 15:15-close day 900, early close 12:15 gives 730)
+- test_replay_bot_sets_the_same_cutoff_field (same four sessions in replay)
+- test_the_field_defaults_to_none_outside_an_engine
+
+tests/test_orb_tr.py:
+- test_p1_range_is_the_0830_bar_only
+- test_p5_range_is_max_high_min_low_of_five_bars_and_breaks_inside_are_not_signals
+- test_missing_0830_bar_means_no_trade
+- test_zero_range_means_no_trade
+- test_minimum_window_bars_is_half_rounded_up[P=1,2,5,10,15]
+- test_signal_search_starts_at_the_next_bar_present_after_the_window
+- test_first_close_beyond_the_range_triggers_and_equal_is_not_a_break
+- test_only_one_signal_per_session_even_if_the_other_side_breaks_later
+- test_no_signal_after_the_1429_close
+- test_bars_before_0830_are_ignored
+- test_entry_next_open_stop_attached_no_target_exit_at_the_cutoff
+- test_signal_fields
+- test_changing_bars_after_the_signal_bar_does_not_change_the_signal[P=1,5,15]
+- test_early_close_session_never_trades (also: the engine sets the field, and an
+  old 15:15-close day still trades)
+- test_unknown_cutoff_means_no_trade
+- test_state_resets_each_session
+- test_a_repeated_session_start_is_idempotent_and_skip_counts
 - test_params_grid_and_constructor_rules
 - test_replay_of_synthetic_sessions_equals_the_backtester
-- test_parity_2018_nq_replay_equals_the_backtester[A] and [B] (real NQ 2018
-  data, relaxed limits, T=0.5: same trades as the backtester)
+- test_parity_2018_nq_replay_equals_the_backtester (real NQ 2018, P=5,
+  stop 40, relaxed limits)
 
-tests/test_run_mom_grid.py: grid is 48 combinations, dates after 2018-12-31
-refused (also before any data is loaded), best-5%-share and best-day-share
-helpers, yearly sums, stop-and-report flags.
+tests/test_run_grid.py: test_grid_points_follow_param_grid,
+test_dates_outside_the_development_period_are_refused,
+test_main_and_the_wrapper_refuse_before_loading_any_data,
+test_best_share_and_best_day_share, test_yearly_and_split_stats,
+test_flags_few_trades_too_good_and_one_direction,
+test_run_market_reproduces_a_direct_backtest_and_logs_both_slippages.
 
-## The 48 runs (1 tick slippage; last column is the same run at 2 ticks)
+## The 40 combinations (1 tick slippage)
 
-best-day share is shown only when net profit is positive.
+"net @2t" is the same run at 2 ticks. Gross is before fees and slippage.
+Best-day share is shown only when the net is positive.
 
-| mkt | var | T | stop (ticks) | trades | net $ | exp R | PF | max DD $ | best-day share | net @2 ticks $ |
-|---|---|---|---|---|---|---|---|---|---|---|
-| es | A | 0 | 8 | 2026 | -8590 | -0.424 | 0.45 | 8618 | n/a (net<0) | -13558 |
-| es | A | 0 | 12 | 2026 | -8070 | -0.266 | 0.52 | 8098 | n/a (net<0) | -13137 |
-| es | A | 0 | 16 | 2026 | -7227 | -0.178 | 0.58 | 7254 | n/a (net<0) | -12573 |
-| es | A | 0 | 24 | 2026 | -6592 | -0.108 | 0.62 | 6619 | n/a (net<0) | -11672 |
-| es | A | 0.5 | 8 | 1139 | -4805 | -0.422 | 0.47 | 4805 | n/a (net<0) | -7766 |
-| es | A | 0.5 | 12 | 1139 | -4547 | -0.266 | 0.54 | 4547 | n/a (net<0) | -7447 |
-| es | A | 0.5 | 16 | 1139 | -3725 | -0.164 | 0.63 | 3725 | n/a (net<0) | -6821 |
-| es | A | 0.5 | 24 | 1139 | -3095 | -0.091 | 0.69 | 3095 | n/a (net<0) | -5965 |
-| es | A | 1 | 8 | 561 | -1809 | -0.323 | 0.59 | 1844 | n/a (net<0) | -3391 |
-| es | A | 1 | 12 | 561 | -1687 | -0.200 | 0.65 | 1748 | n/a (net<0) | -3057 |
-| es | A | 1 | 16 | 561 | -1247 | -0.111 | 0.75 | 1327 | n/a (net<0) | -2642 |
-| es | A | 1 | 24 | 561 | -938 | -0.056 | 0.82 | 1127 | n/a (net<0) | -2319 |
-| es | B | 0 | 8 | 2072 | -8184 | -0.395 | 0.49 | 8338 | n/a (net<0) | -13444 |
-| es | B | 0 | 12 | 2072 | -7495 | -0.241 | 0.56 | 7689 | n/a (net<0) | -12593 |
-| es | B | 0 | 16 | 2072 | -6577 | -0.159 | 0.62 | 6799 | n/a (net<0) | -11913 |
-| es | B | 0 | 24 | 2072 | -6250 | -0.101 | 0.65 | 6352 | n/a (net<0) | -11439 |
-| es | B | 0.5 | 8 | 967 | -3713 | -0.384 | 0.52 | 3898 | n/a (net<0) | -6025 |
-| es | B | 0.5 | 12 | 967 | -3333 | -0.230 | 0.61 | 3592 | n/a (net<0) | -5685 |
-| es | B | 0.5 | 16 | 967 | -2520 | -0.130 | 0.70 | 2891 | n/a (net<0) | -5018 |
-| es | B | 0.5 | 24 | 967 | -2086 | -0.072 | 0.76 | 2561 | n/a (net<0) | -4515 |
-| es | B | 1 | 8 | 382 | -1531 | -0.401 | 0.52 | 1730 | n/a (net<0) | -2397 |
-| es | B | 1 | 12 | 382 | -1340 | -0.234 | 0.63 | 1549 | n/a (net<0) | -2226 |
-| es | B | 1 | 16 | 382 | -779 | -0.102 | 0.79 | 1122 | n/a (net<0) | -1706 |
-| es | B | 1 | 24 | 382 | -431 | -0.038 | 0.88 | 883 | n/a (net<0) | -1454 |
-| nq | A | 0 | 24 | 2046 | -4477 | -0.182 | 0.66 | 4637 | n/a (net<0) | -6512 |
-| nq | A | 0 | 40 | 2046 | -3935 | -0.096 | 0.73 | 4144 | n/a (net<0) | -6226 |
-| nq | A | 0 | 60 | 2046 | -2985 | -0.049 | 0.80 | 3608 | n/a (net<0) | -4955 |
-| nq | A | 0 | 80 | 2046 | -3178 | -0.039 | 0.79 | 3514 | n/a (net<0) | -5181 |
-| nq | A | 0.5 | 24 | 1133 | -2655 | -0.195 | 0.65 | 2784 | n/a (net<0) | -3817 |
-| nq | A | 0.5 | 40 | 1133 | -1895 | -0.084 | 0.77 | 2535 | n/a (net<0) | -3196 |
-| nq | A | 0.5 | 60 | 1133 | -1172 | -0.034 | 0.86 | 2189 | n/a (net<0) | -2261 |
-| nq | A | 0.5 | 80 | 1133 | -1200 | -0.026 | 0.86 | 2119 | n/a (net<0) | -2306 |
-| nq | A | 1 | 24 | 583 | -909 | -0.130 | 0.76 | 1195 | n/a (net<0) | -1496 |
-| nq | A | 1 | 40 | 583 | -534 | -0.046 | 0.88 | 1088 | n/a (net<0) | -1195 |
-| nq | A | 1 | 60 | 583 | -111 | -0.006 | 0.98 | 899 | n/a (net<0) | -670 |
-| nq | A | 1 | 80 | 583 | -79 | -0.003 | 0.98 | 863 | n/a (net<0) | -644 |
-| nq | B | 0 | 24 | 2098 | -4366 | -0.173 | 0.68 | 4837 | n/a (net<0) | -6479 |
-| nq | B | 0 | 40 | 2098 | -3586 | -0.085 | 0.76 | 4152 | n/a (net<0) | -5854 |
-| nq | B | 0 | 60 | 2098 | -2627 | -0.042 | 0.82 | 3496 | n/a (net<0) | -4672 |
-| nq | B | 0 | 80 | 2098 | -2894 | -0.034 | 0.81 | 3488 | n/a (net<0) | -4945 |
-| nq | B | 0.5 | 24 | 1019 | -1652 | -0.135 | 0.76 | 2368 | n/a (net<0) | -2674 |
-| nq | B | 0.5 | 40 | 1019 | -966 | -0.047 | 0.87 | 2166 | n/a (net<0) | -2092 |
-| nq | B | 0.5 | 60 | 1019 | -615 | -0.020 | 0.92 | 2129 | n/a (net<0) | -1586 |
-| nq | B | 0.5 | 80 | 1019 | -605 | -0.015 | 0.92 | 2052 | n/a (net<0) | -1600 |
-| nq | B | 1 | 24 | 437 | -814 | -0.155 | 0.74 | 1213 | n/a (net<0) | -1218 |
-| nq | B | 1 | 40 | 437 | -23 | -0.003 | 0.99 | 828 | n/a (net<0) | -487 |
-| nq | B | 1 | 60 | 437 | 350 | 0.027 | 1.10 | 743 | 78% | -63 |
-| nq | B | 1 | 80 | 437 | 350 | 0.020 | 1.10 | 736 | 78% | -74 |
+| mkt | P | stop | trades | net $ | gross $ | exp R | PF | max DD $ | best-day share | net @2t $ | long net (n) | short net (n) | net 10-13 | net 14-18 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| es | 1 | 8 | 2127 | -6492 | -3898 | -0.305 | 0.71 | 6811 | n/a | -12007 | -2569 (1074) | -3923 (1053) | -3463 | -3029 |
+| es | 1 | 12 | 2127 | -7492 | -4898 | -0.235 | 0.74 | 8200 | n/a | -12327 | -3332 (1074) | -4161 (1053) | -4119 | -3373 |
+| es | 1 | 16 | 2127 | -6879 | -4284 | -0.162 | 0.79 | 7227 | n/a | -12135 | -3617 (1074) | -3262 (1053) | -3908 | -2970 |
+| es | 1 | 24 | 2127 | -5131 | -2536 | -0.080 | 0.87 | 5991 | n/a | -10769 | -2264 (1074) | -2867 (1053) | -4036 | -1095 |
+| es | 2 | 8 | 2127 | -7795 | -5200 | -0.366 | 0.66 | 7924 | n/a | -13471 | -3813 (1052) | -3982 (1075) | -3064 | -4730 |
+| es | 2 | 12 | 2127 | -7966 | -5371 | -0.250 | 0.72 | 8257 | n/a | -13442 | -3050 (1052) | -4916 (1075) | -3337 | -4629 |
+| es | 2 | 16 | 2127 | -7582 | -4988 | -0.178 | 0.77 | 7906 | n/a | -13595 | -3807 (1052) | -3775 (1075) | -2949 | -4633 |
+| es | 2 | 24 | 2127 | -6140 | -3545 | -0.096 | 0.85 | 6941 | n/a | -12054 | -3452 (1052) | -2688 (1075) | -2884 | -3255 |
+| es | 5 | 8 | 2127 | -8691 | -6096 | -0.409 | 0.62 | 9260 | n/a | -14774 | -4045 (1058) | -4647 (1069) | -3702 | -4989 |
+| es | 5 | 12 | 2127 | -9884 | -7289 | -0.310 | 0.66 | 10214 | n/a | -15462 | -4115 (1058) | -5769 (1069) | -4193 | -5690 |
+| es | 5 | 16 | 2127 | -9935 | -7340 | -0.234 | 0.71 | 10319 | n/a | -15022 | -4690 (1058) | -5245 (1069) | -3893 | -6042 |
+| es | 5 | 24 | 2127 | -10057 | -7462 | -0.158 | 0.75 | 10220 | n/a | -15477 | -4952 (1058) | -5105 (1069) | -4322 | -5735 |
+| es | 10 | 8 | 2124 | -8939 | -6348 | -0.421 | 0.61 | 9162 | n/a | -14099 | -3231 (1042) | -5708 (1082) | -3712 | -5227 |
+| es | 10 | 12 | 2124 | -7980 | -5389 | -0.250 | 0.72 | 8447 | n/a | -13718 | -2640 (1042) | -5340 (1082) | -3741 | -4239 |
+| es | 10 | 16 | 2124 | -9306 | -6715 | -0.219 | 0.72 | 9899 | n/a | -13859 | -3469 (1042) | -5838 (1082) | -3951 | -5356 |
+| es | 10 | 24 | 2124 | -10141 | -7550 | -0.159 | 0.75 | 10613 | n/a | -15369 | -3460 (1042) | -6681 (1082) | -3404 | -6737 |
+| es | 15 | 8 | 2122 | -9989 | -7400 | -0.471 | 0.56 | 9991 | n/a | -14624 | -3698 (1074) | -6291 (1048) | -3938 | -6051 |
+| es | 15 | 12 | 2122 | -7150 | -4561 | -0.225 | 0.75 | 8069 | n/a | -12973 | -2608 (1074) | -4542 (1048) | -2823 | -4327 |
+| es | 15 | 16 | 2122 | -7250 | -4661 | -0.171 | 0.78 | 8288 | n/a | -12370 | -3093 (1074) | -4157 (1048) | -2407 | -4843 |
+| es | 15 | 24 | 2122 | -9088 | -6499 | -0.143 | 0.77 | 10395 | n/a | -14015 | -3643 (1074) | -5445 (1048) | -3030 | -6058 |
+| nq | 1 | 24 | 2127 | -1522 | 1073 | -0.060 | 0.93 | 3183 | n/a | -3675 | -1001 (1109) | -521 (1018) | -1214 | -307 |
+| nq | 1 | 40 | 2127 | -1547 | 1048 | -0.036 | 0.95 | 3391 | n/a | -3396 | -1323 (1109) | -223 (1018) | -1105 | -441 |
+| nq | 1 | 60 | 2127 | -374 | 2221 | -0.006 | 0.99 | 3439 | n/a | -2341 | -413 (1109) | 40 (1018) | -1464 | 1090 |
+| nq | 1 | 80 | 2127 | 578 | 3172 | 0.007 | 1.01 | 3641 | 97% | -1635 | -80 (1109) | 658 (1018) | -1337 | 1915 |
+| nq | 2 | 24 | 2127 | -1785 | 810 | -0.070 | 0.92 | 3160 | n/a | -3937 | -1000 (1121) | -786 (1006) | -1266 | -519 |
+| nq | 2 | 40 | 2127 | -2549 | 46 | -0.060 | 0.92 | 4231 | n/a | -4979 | -1686 (1121) | -863 (1006) | -678 | -1871 |
+| nq | 2 | 60 | 2127 | -1441 | 1154 | -0.023 | 0.96 | 3553 | n/a | -3530 | -1301 (1121) | -140 (1006) | -807 | -633 |
+| nq | 2 | 80 | 2127 | -246 | 2348 | -0.003 | 0.99 | 2836 | n/a | -2380 | -1229 (1121) | 982 (1006) | -803 | 557 |
+| nq | 5 | 24 | 2127 | -2771 | -176 | -0.109 | 0.88 | 3141 | n/a | -4708 | -1334 (1121) | -1437 (1006) | -1552 | -1219 |
+| nq | 5 | 40 | 2127 | -3134 | -539 | -0.074 | 0.90 | 4485 | n/a | -4901 | -1868 (1121) | -1266 (1006) | -1339 | -1794 |
+| nq | 5 | 60 | 2127 | -3969 | -1374 | -0.062 | 0.90 | 4866 | n/a | -6405 | -1611 (1121) | -2359 (1006) | -696 | -3273 |
+| nq | 5 | 80 | 2127 | -2126 | 469 | -0.025 | 0.95 | 3472 | n/a | -4051 | -1671 (1121) | -455 (1006) | -769 | -1357 |
+| nq | 10 | 24 | 2127 | -2584 | 11 | -0.101 | 0.89 | 2778 | n/a | -4511 | -1476 (1069) | -1108 (1058) | -1165 | -1418 |
+| nq | 10 | 40 | 2127 | -3628 | -1033 | -0.085 | 0.88 | 4030 | n/a | -5783 | -1500 (1069) | -2128 (1058) | -1173 | -2455 |
+| nq | 10 | 60 | 2127 | -3758 | -1164 | -0.059 | 0.90 | 4996 | n/a | -6328 | -1437 (1069) | -2321 (1058) | -1557 | -2201 |
+| nq | 10 | 80 | 2127 | -4552 | -1957 | -0.054 | 0.89 | 5866 | n/a | -6586 | -2391 (1069) | -2161 (1058) | -1074 | -3478 |
+| nq | 15 | 24 | 2122 | -1541 | 1048 | -0.061 | 0.93 | 2496 | n/a | -3220 | -894 (1093) | -646 (1029) | -1185 | -356 |
+| nq | 15 | 40 | 2122 | -2961 | -372 | -0.070 | 0.90 | 4133 | n/a | -4850 | -1131 (1093) | -1830 (1029) | -1172 | -1789 |
+| nq | 15 | 60 | 2122 | -3605 | -1016 | -0.057 | 0.90 | 5066 | n/a | -5490 | -1816 (1093) | -1789 (1029) | -2156 | -1449 |
+| nq | 15 | 80 | 2122 | -5302 | -2713 | -0.062 | 0.87 | 6414 | n/a | -7203 | -2290 (1093) | -3011 (1029) | -2002 | -3300 |
 
-## Why it loses
+## Best 3 per market by net $ (a description, not a selection)
 
-Costs explain part of it, but the signal itself does not make money before
-costs. Gross P&L before fees and slippage, three examples (1 tick slippage):
-ES A T=0 stop 12: gross -$5,599 on 2,026 trades (fees $2,472, slippage $5,065);
-ES B T=0: gross -$4,968; NQ A T=0: gross -$1,438. Only NQ B T=1.0 stop 60 has a
-positive gross (+$883) and costs ($970) take it down to +$350. I did not test
-the reversed direction: that would be tuning around a result, and the
-brief says not to.
+Net by year, 2010-2018. Trades per year are the same for every combination of
+a market: 145 (2010, from June), 251, 248, 249, 239, 250, 251, 247, 247.
 
-## Best 3 grid points per market (a description, not a selection)
+- ES P=1 stop 24: net -$5,131; best 5% share n/a (net negative).
+  2010 -478, 2011 -1,190, 2012 -1,649, 2013 -719, 2014 +196, 2015 +235,
+  2016 -835, 2017 -948, 2018 +256.
+- ES P=2 stop 24: net -$6,140. 2010 -299, 2011 -592, 2012 -1,024, 2013 -969,
+  2014 -169, 2015 -161, 2016 -1,487, 2017 -1,524, 2018 +86.
+- ES P=1 stop 8: net -$6,492. 2010 -661, 2011 -710, 2012 -1,015,
+  2013 -1,078, 2014 -318, 2015 -526, 2016 -789, 2017 -1,203, 2018 -194.
+- NQ P=1 stop 80: net +$578; the best 5% of trades = 3,070% of the profit.
+  2010 -624, 2011 -359, 2012 -499, 2013 +145, 2014 -16, 2015 -1,511,
+  2016 +570, 2017 +386, 2018 +2,485.
+- NQ P=2 stop 80: net -$246. 2010 -278, 2011 -621, 2012 -41, 2013 +137,
+  2014 +446, 2015 -1,155, 2016 -311, 2017 -341, 2018 +1,917.
+- NQ P=1 stop 60: net -$374. 2010 -588, 2011 -387, 2012 -544, 2013 +55,
+  2014 +221, 2015 -1,057, 2016 -128, 2017 +137, 2018 +1,917.
 
-Ranked by net $ at 1 tick. Net by year, 2010-2018 (trades per year in brackets):
+As with mkt_intraday_mom, the NQ numbers lean on 2018.
 
-- ES B T=1.0 stop 24: net -$431, best 5% of trades share n/a (net is negative).
-  2010 -173 (17), 2011 -286 (49), 2012 +81 (42), 2013 +56 (41), 2014 -251 (53),
-  2015 +64 (41), 2016 -235 (42), 2017 -111 (40), 2018 +424 (57).
-- ES B T=1.0 stop 16: net -$779. 2010 -182 (17), 2011 -326 (49), 2012 +65 (42),
-  2013 +37 (41), 2014 -340 (53), 2015 +21 (41), 2016 -244 (42), 2017 -146 (40),
-  2018 +335 (57).
-- ES A T=1.0 stop 24: net -$938, 561 trades. 2010 -228 (25), 2011 -175 (71),
-  2012 +127 (60), 2013 +128 (59), 2014 -245 (73), 2015 -178 (68), 2016 -434 (68),
-  2017 -106 (55), 2018 +174 (82).
-- NQ B T=1.0 stop 80: net +$350, best 5% of trades = 580% of profit.
-  2010 -20 (20), 2011 -296 (55), 2012 +41 (52), 2013 -84 (53), 2014 -87 (58),
-  2015 +71 (49), 2016 -134 (43), 2017 -205 (45), 2018 +1,063 (62).
-- NQ B T=1.0 stop 60: net +$350, same trades, best 5% = 580%.
-  2018 +1,077 (62); 2010-2017 sum -$727.
-- NQ B T=1.0 stop 40: net -$23. 2018 +789 (62); 2010-2017 sum -$812.
+## Which versions to register
 
-(The full per-year numbers for all 48 are in yearly.csv; trades per year are
-17-82 for the T=1.0 points.) The pattern: the only positive result depends on
-one year (2018) and on a handful of trades.
+None. ES loses before costs. NQ shows a small gross effect at P=1-2 with the
+widest stops, but costs at 1 tick erase it, 2 ticks make every combination
+negative, and the one positive point depends on 2018, a few trades and the
+short side. Registering it would spend a Bonferroni look on noise.
 
-## Decision for you and the Research chat
+## Notes for you
 
-Which versions to register: I see none. Reasons: negative or near zero before
-costs, negative at 2 ticks everywhere, and the one positive point rests on 2018
-and a few trades. Registering any of them would spend a Bonferroni look on a
-result that costs would erase. If the family is worth another try, that is a
-new hypothesis decision (for example the direction, the hold time or the entry
-time), and it has to come from you, not from tuning on these numbers.
-
-## Things I decided that you should check
-
-1. 15:00 reference tolerance. "Within 5 minutes" is implemented as ct_minute
-   895..899 (the 14:55 bar through the 14:59 bar), as in the plan. A 14:54 bar
-   is not accepted.
-2. stop_level and stop_ticks. params() records market, stop_level and the
-   resolved stop_ticks, as agreed. The constructor takes both, and an explicit
-   stop_ticks wins over stop_level. Consequence for later: validation's
-   make_strategy merges overrides into the registered params, so a G6 grid on
-   stop_level would be ignored (the registered stop_ticks wins), while G4
-   (stop_ticks) works. For G6 pass a per-market grid with --grid on stop_ticks
-   (ES 8/12/16/24, NQ 24/40/60/80) or change this. For the registry
-   sensitivity: stop_ticks min/max ES 4-40, NQ 12-120.
-3. The strategy needs the prior sessions replayed before trading. The first 21
-   sessions after any start cannot trade (20 returns need 21 references). The
-   bot's mid-session resume only replays the current session, so live needs the
-   30-session warm-up (noted in live/api_client.py and journal/backlog.md).
-4. Variant A on a Monday measures from Friday's 15:00, so it includes the
-   weekend.
-5. last_eval on the strategy (signal return and volatility of the last
-   decision) is kept only so tests can check the numbers.
-6. results/ is gitignored, so grid.csv, yearly.csv and summary.txt live only on
-   this computer.
+1. cutoff_ct_minute is None when no engine sets it; orb_tr treats None as
+   "do not trade". The real client must set it from the calendar (open item
+   calendar_file in config/live.yaml).
+2. Same stop_level / stop_ticks note as mkt_intraday_mom: a later G6 run
+   needs --grid on stop_ticks per market; G4 varies stop_ticks.
+3. orb_tr keeps per-session state only, so a restart needs just the current
+   session's bars (the bot's existing resume does that).
+4. The handoff folder's archive files and the deleted plan/result files from
+   the previous round are left for you to commit, as before.
