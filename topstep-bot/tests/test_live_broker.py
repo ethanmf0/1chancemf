@@ -327,7 +327,7 @@ def _blown(halt):
     while not b.liquidated:
         b.begin_bar(k); b.fill_open_orders(); b.process_bar(); b.end_bar(); k += 1
     b.flatten_all("test")
-    b.place_bracket(1, 1, 40, None, "c2")
+    b.place_bracket(1, 1, 4000, None, "c2")
     b.begin_bar(k); b.fill_open_orders(); b.process_bar(); b.end_bar()
     return b
 
