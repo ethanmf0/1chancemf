@@ -1,5 +1,19 @@
-# Your own limits - must be stricter than topstep_50k.yaml
-max_daily_loss: null
-max_trades_per_day: null
-max_contracts: null
-stop_trading_after_consecutive_losses: null
+# Our own limits: stricter than Topstep's (config/topstep_50k.yaml).
+# Starting values for a $50K Combine at micro size, approved by the user with
+# the Step 8 brief; revisit once a strategy passes validation.
+# A null value switches a rule off (only the tests do that).
+
+max_daily_loss: 500            # half of Topstep's optional $1,000 DLL. At
+                               # today's P&L (realised + open) <= -500: close
+                               # the open position, refuse entries all session
+mll_buffer: 600                # refuse NEW entries within $600 of the MLL floor
+mll_flatten_distance: 300      # close any open position when
+                               # (balance + open P&L) - floor < 300; refuse
+                               # entries for the rest of the session
+max_contracts: 10              # micros per trade (Combine cap is 50)
+max_trades_per_day: 10
+stop_trading_after_consecutive_losses: 3
+flatten_time_ct: "15:00"       # Topstep's own cutoff is 15:10
+max_data_age_seconds: 120      # refuse if the last bar is older than this
+stop_confirm_seconds: 5        # no confirmed stop by then: flatten at once
+reconcile_seconds: 30

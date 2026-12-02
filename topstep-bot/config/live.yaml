@@ -1,0 +1,19 @@
+# Live-system switches (live/run_bot.py).
+
+# Real orders are refused unless this is true AND the CLI flag
+# --i-understand-real-orders is given. Even then the bot needs the real
+# TopstepX client (live/api_client.py), which is not built yet.
+live_enabled: false
+
+# combine | xfa. xfa also caps contracts by the scaling plan
+# (config/topstep_50k.yaml) from the previous end-of-day balance.
+account_mode: combine
+
+# Early-close sessions (flatten = close - 5 min) come from the sessions data
+# in replay. Live and dry-run need a calendar of FUTURE early closes (CME
+# holidays) and refuse to start without one. Path to that file, not built yet.
+calendar_file: ""
+
+alerts:
+  discord_enabled: false       # stub only in this step: no network code
+  console_events: [halt, error, rejection, forced_exit, summary]
