@@ -552,3 +552,33 @@ def test_closed_session_with_no_bars_in_sessions_table_is_ignored():
     })
     res, _ = run(make_bars(flat(6)), {2: buy()}, sessions=sess)
     assert len(res.trades) == 1
+
+
+def test_min_intraday_pnl_uses_stop_fill_not_bar_extreme_when_stopped():
+    # long fills 100.25, stop 98.25 fills 98.0; the bar low (90) is far below
+    rows = flat(3) + [(100, 100.5, 99.5, 100)] + [(100, 100.2, 90, 91)] + flat(3)
+    res, _ = run(make_bars(rows), {2: buy(8)})
+    t = res.trades.iloc[0]
+    assert t.exit_reason == "stop" and t.exit_price == 98.0
+    realised = (98.0 - 100.25) * 20 - 2.5 - 2.5      # gross minus both fees
+    assert t.net_pnl == pytest.approx(realised)
+    assert res.daily.min_intraday_pnl.iloc[0] == pytest.approx(realised)
+    assert res.daily.min_intraday_pnl.iloc[0] > (90 - 100.25) * 20   # not the low
+
+
+def test_min_intraday_pnl_uses_stop_fill_not_bar_extreme_when_stopped_short():
+    rows = flat(3) + [(100, 100.5, 99.5, 100)] + [(100, 110, 99.8, 109)] + flat(3)
+    res, _ = run(make_bars(rows), {2: sell(8)})
+    t = res.trades.iloc[0]                       # fills 99.75, stop 101.75
+    assert t.exit_price == 102.0
+    realised = (99.75 - 102.0) * 20 - 5.0
+    assert res.daily.min_intraday_pnl.iloc[0] == pytest.approx(realised)
+
+
+def test_min_intraday_pnl_still_uses_bar_extreme_when_not_stopped():
+    # existing behaviour: low 99.0 with stop far away (checked by the older
+    # test too), here with a target hit later in a different bar
+    rows = flat(3) + [(100, 100.5, 99.0, 100)] + [(100, 103, 99.9, 102)] + flat(3)
+    res, _ = run(make_bars(rows), {2: buy(40, 8)})
+    assert res.trades.iloc[0].exit_reason == "target"
+    assert res.daily.min_intraday_pnl.iloc[0] == pytest.approx(-2.5 - 25.0)

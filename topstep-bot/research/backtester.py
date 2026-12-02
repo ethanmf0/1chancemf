@@ -371,24 +371,32 @@ def run_backtest(bars: pd.DataFrame, sessions: pd.DataFrame | None,
             if pos is not None:
                 hi, lo = h[k], lw[k]
                 side = pos.side
-                worst = lo if side > 0 else hi
-                cand = day_real + (worst - pos.entry) * side * pos.qty * pv
-                if cand < day_min:
-                    day_min = cand
+                # Worst unrealised point of the bar. If the stop fills in this
+                # bar the position never lost more than the stop fill, so use
+                # that price instead of the bar extreme.
+                stop_px = None
                 if side > 0:
                     if lo <= pos.stop:
                         gap = op < pos.stop
-                        close_pos((op if gap else pos.stop) - slip,
-                                  "stop_gap" if gap else "stop", k, True)
-                    elif pos.tgt_trig is not None and hi >= pos.tgt_trig:
-                        close_pos(pos.target, "target", k, False)
+                        stop_px = (op if gap else pos.stop) - slip
+                    worst = lo
                 else:
                     if hi >= pos.stop:
                         gap = op > pos.stop
-                        close_pos((op if gap else pos.stop) + slip,
-                                  "stop_gap" if gap else "stop", k, True)
-                    elif pos.tgt_trig is not None and lo <= pos.tgt_trig:
+                        stop_px = (op if gap else pos.stop) + slip
+                    worst = hi
+                if stop_px is not None:
+                    worst = stop_px
+                cand = day_real + (worst - pos.entry) * side * pos.qty * pv
+                if cand < day_min:
+                    day_min = cand
+                if stop_px is not None:
+                    close_pos(stop_px, "stop_gap" if gap else "stop", k, True)
+                elif side > 0:
+                    if pos.tgt_trig is not None and hi >= pos.tgt_trig:
                         close_pos(pos.target, "target", k, False)
+                elif pos.tgt_trig is not None and lo <= pos.tgt_trig:
+                    close_pos(pos.target, "target", k, False)
             # 4. strategy decision at this bar's close
             ctx.n = a + k + 1
             ctx.ct_minute = ct[k]
