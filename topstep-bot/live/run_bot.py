@@ -137,6 +137,7 @@ class Bot:
         self.day.new_session(info.date)
         self.strategy.on_session_start(info.date)
         self.ctx.session_date = info.date
+        self.ctx.cutoff_ct_minute = info.cutoff_ct_minute
         self._set_ctx_position()
 
     def resume_session(self, info: SessionInfo, bars_done: int) -> None:
@@ -147,6 +148,7 @@ class Bot:
         self.day.rebuild(self.book.fills, info.date)
         self.strategy.on_session_start(info.date)
         self.ctx.session_date = info.date
+        self.ctx.cutoff_ct_minute = info.cutoff_ct_minute
         self._set_ctx_position()
         prep = getattr(self.broker, "prep", None)
         for j in range(info.first_bar, info.first_bar + bars_done):

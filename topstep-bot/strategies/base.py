@@ -38,11 +38,16 @@ class BarContext:
     Scalars         : ct_minute (Chicago minute of day, current bar open),
         ts_min (UTC epoch minute, current bar open), session_date,
         pos_side (+1 long, -1 short, 0 flat), pos_contracts, pos_entry
-        (average fill price, 0.0 when flat), tick_size.
+        (average fill price, 0.0 when flat), tick_size,
+        cutoff_ct_minute (Chicago minute of day at which the engine stops
+        entries and flattens for this session: 900 = 15:00 normally, the
+        close minus the early-close buffer on early-close days; None when
+        unknown). Set by the engine at each session start.
     """
     __slots__ = (
         "_a", "n", "ct_minute", "ts_min", "session_date",
         "pos_side", "pos_contracts", "pos_entry", "tick_size",
+        "cutoff_ct_minute",
     )
 
     def __init__(self, arrays: dict, tick_size: float):
@@ -55,6 +60,7 @@ class BarContext:
         self.pos_contracts = 0
         self.pos_entry = 0.0
         self.tick_size = tick_size
+        self.cutoff_ct_minute = None
 
     @property
     def open(self):

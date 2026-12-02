@@ -57,6 +57,7 @@ class SessionInfo:
     cutoff_min: int           # forced-flat time, UTC epoch minutes
     n_bars: int
     first_bar: int            # index of the session's first bar in the arrays
+    cutoff_ct_minute: Optional[int] = None   # cutoff as Chicago minute of day
 
 
 class _Pos:
@@ -147,7 +148,8 @@ class FakeBroker(BrokerClient):
         self.pending = None
         self.phase = "idle"
         self._clock = self._tm[0] * 60.0
-        return SessionInfo(s, self.sdate, self.cutoff, e - a, a)
+        return SessionInfo(s, self.sdate, self.cutoff, e - a, a,
+                           prep.cutoff_ct[s])
 
     def begin_bar(self, k: int) -> None:
         self.k = k

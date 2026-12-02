@@ -163,6 +163,7 @@ class Prepared:
     cutoffs: list
     excluded_sessions: int
     cutoff_kinds: list = field(default_factory=list)
+    cutoff_ct: list = field(default_factory=list)   # cutoffs as Chicago minute of day
 
 
 def prepare(bars: pd.DataFrame, sessions: pd.DataFrame | None,
@@ -232,7 +233,18 @@ def prepare(bars: pd.DataFrame, sessions: pd.DataFrame | None,
     }
     return Prepared(arrays, ts_min, ct_min,
                     b["adj_offset"].to_numpy(dtype=np.float64), inst,
-                    starts, ends, dates, cutoffs, excl_sessions, kinds)
+                    starts, ends, dates, cutoffs, excl_sessions, kinds,
+                    cutoff_ct_minutes(cutoffs))
+
+
+def cutoff_ct_minutes(cutoffs) -> list:
+    """UTC epoch minutes -> Chicago minute of day (BarContext.cutoff_ct_minute).
+    The one conversion used by the backtester and the replay broker."""
+    if len(cutoffs) == 0:
+        return []
+    t = pd.to_datetime(np.asarray(cutoffs, dtype=np.int64) * 60, unit="s",
+                       utc=True).tz_convert(CHICAGO)
+    return (t.hour * 60 + t.minute).astype(int).tolist()
 
 
 # ---------------------------------------------------------------- engine
@@ -387,6 +399,7 @@ def run_prepared(prep: Prepared, strategy: Strategy, spec: ContractSpec,
 
         strategy.on_session_start(sdate)
         ctx.session_date = sdate
+        ctx.cutoff_ct_minute = prep.cutoff_ct[s]
         ctx.pos_side, ctx.pos_contracts, ctx.pos_entry = 0, 0, 0.0
 
         o = A["open"][a:e].tolist()
