@@ -37,6 +37,8 @@ xfa:                        # Express Funded Account, Standard payout path
   starting_balance: 0
   max_loss_limit: 2000      # floor starts at -2,000
   mll_trailing: end_of_day  # trails highest end-of-day balance, locks at 0
+  mll_after_payout: 0       # first payout sets the floor to 0 (raises it if
+                            # it was below 0); it stays at 0 after that
   mll_enforced: intraday
   daily_loss_limit: null    # optional, same as the Combine
   scaling_plan:             # max mini-equivalent lots, set from the balance
@@ -77,6 +79,7 @@ hours:
 #   Consistency         https://help.topstep.com/en/articles/8284208
 #   XFA parameters      https://help.topstep.com/en/articles/8284215
 #   Payout policy       https://help.topstep.com/en/articles/8284233
+#                       (FAQ: "Your MLL is set to $0 after your first Payout")
 #   Scaling plan        https://help.topstep.com/en/articles/8284223
 #                       (table from topstep.com/live-funded-account-rules)
 #   Fees (TopstepX)     https://help.topstep.com/en/articles/8284213
