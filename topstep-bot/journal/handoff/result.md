@@ -76,8 +76,9 @@ pass 16.8%, funded traders paid 33.3% (definitions differ from ours).
 Reading it:
 - At 1 and 3 micros the dummy almost never reaches the $3,000 target in 60
   sessions: it times out and loses about $147-151 in fees per attempt.
-- At 10 micros the pass rate is 0.3-22%. Fail rates are high (72-86%).
-  Expected net is negative in 11 of 12 contract-10 and smaller cells.
+- At 10 micros the bootstrap pass rate is 0.3-23%. Fail rates are high
+  (72-86%). Rolling net is negative in all 24 cells; bootstrap net is
+  negative in 22 of 24.
 - **Exception: ES 2019-2022 at 10 micros shows a positive expected net
   (+$33 off, +$46 DLL on; bootstrap SE about $9).** The brief expected a
   negative net, so I checked it. Seed 1 is the luckiest of 10 seeds on that
