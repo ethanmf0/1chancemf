@@ -1,20 +1,83 @@
-# Topstep 50K account rules.
-# TODO: fill in from Topstep's current official rules - do not guess.
-account:
-  size: 50000
-  profit_target: null        # Combine profit target
-  max_loss_limit: null       # trailing max drawdown
-  daily_loss_limit: null
-  max_contracts: null
-  consistency_rule: null
+# Topstep $50K account rules, TopstepX platform, Standard path.
+# Verified 2026-12-02 against help.topstep.com (sources at the bottom).
+# Topstep changes these often: re-check every value before paying for a
+# Combine, and update `verified` when you do.
+verified: 2026-12-02
+platform: TopstepX
+path: standard              # Standard: $49/month + activation fee on passing
+
+costs:
+  combine_monthly_fee: 49   # USD, Standard path
+  reset_fee: 49             # same as the monthly price
+  activation_fee: 149       # one-time, per Express Funded Account (XFA)
+
+combine:                    # Trading Combine (evaluation)
+  starting_balance: 50000
+  profit_target: 3000
+  max_loss_limit: 2000      # MLL: floor starts at 48,000
+  mll_trailing: end_of_day  # floor rises with the highest END-OF-DAY balance,
+                            # never falls, locks once it reaches starting_balance
+  mll_enforced: intraday    # realised + unrealised; touching it = immediate
+                            # liquidation and the Combine is failed
+  daily_loss_limit: null    # OPTIONAL on TopstepX (off by default since
+                            # 2024-08-25). If chosen at checkout: 1000, and
+                            # hitting it only stops trading for that session.
+  daily_loss_limit_if_enabled: 1000
+  consistency_target: 0.55  # best single day / total profit must stay <= 55%.
+                            # If exceeded, profit target becomes
+                            # best_day / 0.55, and the extra profit must come
+                            # on a later trading day. (Some Topstep pages still
+                            # say 50%: the rule article itself says 55%.)
+  min_trading_days: 2       # implied by the consistency target
+  max_contracts_mini: 5
+  max_contracts_micro: 50   # micros count 10:1 against minis
+  fees_in_pnl: true         # commissions and fees reduce the P&L
+
+xfa:                        # Express Funded Account, Standard payout path
+  starting_balance: 0
+  max_loss_limit: 2000      # floor starts at -2,000
+  mll_trailing: end_of_day  # trails highest end-of-day balance, locks at 0
+  mll_enforced: intraday
+  daily_loss_limit: null    # optional, same as the Combine
+  scaling_plan:             # max mini-equivalent lots, set from the balance
+                            # at the END of the previous session
+    - {min_balance: null, lots: 2}     # below 1,500
+    - {min_balance: 1500, lots: 3}
+    - {min_balance: 2000, lots: 5}
+  payout:
+    winning_day_min_net: 150    # a winning day = net P&L >= $150
+    winning_days_required: 5    # need not be consecutive; count restarts
+                                # after every payout
+    day_locks_ct: "16:00"
+    profit_since_last_payout: true   # not required for the first payout
+    max_fraction_of_balance: 0.50
+    cap_per_request: 2000       # 4,000 if a DLL was added at Combine
+                                # checkout (limited-time offer, June 2026)
+    min_request: 125
+    trader_share: 0.90          # 90/10 split
+  max_active_accounts: 5
 
 hours:
   timezone: America/Chicago
-  session_open: null
-  flatten_by: null           # must be flat before this time
+  session_open: "17:00"     # previous calendar day
+  flatten_by: "15:10"       # all positions closed every weekday
+  bot_flatten_at: "15:00"   # our own, stricter (config/contracts.yaml)
 
-contracts:
-  # example spec - verify tick size / value
-  MES:
-    tick_size: 0.25
-    tick_value: 1.25
+# Notes
+# - Automated trading is allowed on Combine and XFA via the TopstepX
+#   (ProjectX) API, from your own computer only: no VPS/VPN/remote server,
+#   no high-frequency trading, no opposite positions across accounts.
+#   Not allowed on the Live Funded Account.
+# - Contract specs and per-side fees live in config/contracts.yaml.
+#
+# Sources (checked 2026-12-02):
+#   Combine parameters  https://help.topstep.com/en/articles/8284197
+#   Max Loss Limit      https://help.topstep.com/en/articles/8284204
+#   Daily Loss Limit    https://help.topstep.com/en/articles/10490293
+#   Consistency         https://help.topstep.com/en/articles/8284208
+#   XFA parameters      https://help.topstep.com/en/articles/8284215
+#   Payout policy       https://help.topstep.com/en/articles/8284233
+#   Scaling plan        https://help.topstep.com/en/articles/8284223
+#                       (table from topstep.com/live-funded-account-rules)
+#   Fees (TopstepX)     https://help.topstep.com/en/articles/8284213
+#   Pricing             https://help.topstep.com/en/articles/9208217
