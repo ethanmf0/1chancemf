@@ -29,6 +29,7 @@ Funded Accounts via the TopstepX (ProjectX) API. Research first, live last.
 
 ## How to work
 - Before coding anything non-trivial, show me a short plan and wait.
+- Write every plan to journal/handoff/plan.md before asking for approval.
 - Write tests alongside every module. Run them before saying it works.
 - Keep changes small. Tell me which files you changed and why.
 - All times stored in UTC; convert to Chicago time for session rules.
