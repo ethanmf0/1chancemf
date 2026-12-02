@@ -149,6 +149,26 @@ def series_from_frame(df: pd.DataFrame) -> Series:
                   d.astype(np.int64).tolist())
 
 
+# ---------------------------------------------------------------- floors
+# End-of-day floor rules, shared with live/fake_broker.py.
+
+def combine_floor_after_eod(floor: float, peak: float, bal: float, rules: Rules):
+    """(floor, peak) after an end-of-day balance: floor = highest EOD balance
+    - MLL, never falls, capped at the starting balance."""
+    if bal > peak:
+        peak = bal
+        floor = max(floor, min(peak - rules.mll, rules.start_balance))
+    return floor, peak
+
+
+def xfa_floor_after_eod(floor: float, peak: float, bal: float, rules: Rules):
+    """Same for the XFA: trails the highest EOD balance, locks at 0."""
+    if bal > peak:
+        peak = bal
+        floor = max(floor, min(peak - rules.x_mll, rules.x_start))
+    return floor, peak
+
+
 # ---------------------------------------------------------------- combine
 
 @dataclass
@@ -202,9 +222,7 @@ def simulate_combine(s: Series, start: int, contracts: int, rules: Rules,
             tdays += 1
         if day > best:
             best = day
-        if bal > peak:
-            peak = bal
-            floor = max(floor, min(peak - rules.mll, rules.start_balance))
+        floor, peak = combine_floor_after_eod(floor, peak, bal, rules)
         if trace:
             floors.append(floor)
         profit = bal - rules.start_balance
@@ -296,9 +314,7 @@ def simulate_xfa(s: Series, start: int, contracts: int, rules: Rules,
                 balances.append(bal + low)
             break
         bal += day
-        if bal > peak:
-            peak = bal
-        floor = max(floor, min(peak - rules.x_mll, rules.x_start))
+        floor, peak = xfa_floor_after_eod(floor, peak, bal, rules)
         if day >= rules.win_min:
             wins += 1
         if wins >= rules.win_days and (

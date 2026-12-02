@@ -243,6 +243,96 @@ class _Pos:
                  "slip_cost")
 
 
+# ---------------------------------------------------------------- fill rules
+# Pure functions shared by the engine below and by live/fake_broker.py, so the
+# backtester and the replay broker cannot drift apart. Prices are floats, times
+# are UTC epoch minutes, side is +1 (long) / -1 (short), slip is in price units.
+
+def entry_fill(op: float, side: int, slip: float) -> float:
+    """Market entry at the bar open, slippage against you."""
+    return op + side * slip
+
+
+def market_exit(op: float, side: int, slip: float) -> float:
+    """Market exit (flat signal, session end), slippage against you."""
+    return op - side * slip
+
+
+def bracket_prices(fill: float, side: int, stop_ticks: int,
+                   target_ticks: int | None, tick: float):
+    """(stop, target, target_trigger) measured from the FILL price. A target
+    only fills when price trades through it by one tick (the trigger)."""
+    stop = fill - side * stop_ticks * tick
+    if target_ticks is None:
+        return stop, None, None
+    target = fill + side * target_ticks * tick
+    return stop, target, target + side * tick
+
+
+def entry_allowed(t: int, prev_t: int, cutoff: int, max_gap: int) -> bool:
+    """An entry order fills only before the cutoff and not across a data gap."""
+    return t < cutoff and t - prev_t <= max_gap
+
+
+def cutoff_exit(t: int, cutoff: int, op: float, prev_close: float, side: int,
+                slip: float, max_gap: int):
+    """Forced flat at/after the cutoff: (price, reason, uses_previous_bar).
+    Fills at the open of the first bar at/after the cutoff, or at the previous
+    close when that bar comes after a gap longer than max_gap."""
+    if t - cutoff <= max_gap:
+        return op - side * slip, "cutoff", False
+    return prev_close - side * slip, "cutoff_lastclose", True
+
+
+def bar_exit(side: int, stop: float, target: float | None,
+             trigger: float | None, op: float, hi: float, lo: float,
+             slip: float):
+    """Stop/target inside one bar: (exit_price | None, reason | None, worst).
+    Stop first when both are hit; a stop that gaps through fills at the open;
+    targets fill at the target price with no slippage. `worst` is the worst
+    price the position saw in the bar (the stop fill when it is stopped)."""
+    if side > 0:
+        if lo <= stop:
+            gap = op < stop
+            px = (op if gap else stop) - slip
+            return px, ("stop_gap" if gap else "stop"), px
+        if trigger is not None and hi >= trigger:
+            return target, "target", lo
+        return None, None, lo
+    if hi >= stop:
+        gap = op > stop
+        px = (op if gap else stop) + slip
+        return px, ("stop_gap" if gap else "stop"), px
+    if trigger is not None and lo <= trigger:
+        return target, "target", hi
+    return None, None, hi
+
+
+def round_trip(entry: float, exit_px: float, side: int, qty: int, pv: float,
+               fee_per_side: float):
+    """(gross, fees, net) of a closed trade."""
+    gross = (exit_px - entry) * side * qty * pv
+    fees = fee_per_side * qty * 2
+    return gross, fees, gross - fees
+
+
+def update_adjusted(prep: "Prepared", a: int, e: int, basis):
+    """Point-in-time back-adjustment for the session [a, e): current contract
+    == raw price. Returns the new basis."""
+    off_now = prep.offset[a]
+    if basis is None or off_now != basis:
+        lo_i = 0 if basis is not None else a
+        basis = off_now
+    else:
+        lo_i = a
+    sh = prep.offset[lo_i:e] - basis
+    A = prep.arrays
+    for k_raw, k_adj in (("open", "adj_open"), ("high", "adj_high"),
+                         ("low", "adj_low"), ("close", "adj_close")):
+        A[k_adj][lo_i:e] = A[k_raw][lo_i:e] + sh
+    return basis
+
+
 @dataclass
 class Result:
     trades: pd.DataFrame
@@ -293,17 +383,7 @@ def run_prepared(prep: Prepared, strategy: Strategy, spec: ContractSpec,
         if pos is not None:  # cannot happen: positions are closed below
             raise RuntimeError("position carried across a session boundary")
 
-        # Point-in-time back-adjustment: current contract == raw price.
-        off_now = prep.offset[a]
-        if basis is None or off_now != basis:
-            lo_i = 0 if basis is not None else a
-            basis = off_now
-        else:
-            lo_i = a
-        sh = prep.offset[lo_i:e] - basis
-        for k_raw, k_adj in (("open", "adj_open"), ("high", "adj_high"),
-                             ("low", "adj_low"), ("close", "adj_close")):
-            A[k_adj][lo_i:e] = A[k_raw][lo_i:e] + sh
+        basis = update_adjusted(prep, a, e, basis)   # point-in-time adjusted prices
 
         strategy.on_session_start(sdate)
         ctx.session_date = sdate
@@ -325,10 +405,8 @@ def run_prepared(prep: Prepared, strategy: Strategy, spec: ContractSpec,
             """Close `pos` at price px; return nothing, update day totals."""
             nonlocal pos, day_real, day_min, day_fees, day_trades
             p = pos
-            gross = (px - p.entry) * p.side * p.qty * pv
-            fees = fee * p.qty * 2
+            gross, fees, net = round_trip(p.entry, px, p.side, p.qty, pv, fee)
             slc = p.slip_cost + (slip_usd * p.qty if slipped else 0.0)
-            net = gross - fees
             risk = p.stop_ticks * tick * pv * p.qty
             trades.append((sdate, p.sig_min, p.entry_min, tm[kk], p.side,
                            p.qty, p.entry, px, p.stop, p.target, reason,
@@ -347,27 +425,23 @@ def run_prepared(prep: Prepared, strategy: Strategy, spec: ContractSpec,
             op = o[k]
             # 1. forced flat
             if pos is not None and t >= cutoff:
-                if t - cutoff <= max_gap:
-                    close_pos(op - pos.side * slip, "cutoff", k, True)
-                else:
-                    close_pos(c[k - 1] - pos.side * slip,
-                              "cutoff_lastclose", k - 1, True)
+                px_c, why_c, prev_c = cutoff_exit(t, cutoff, op, c[k - 1],
+                                                  pos.side, slip, max_gap)
+                close_pos(px_c, why_c, k - 1 if prev_c else k, True)
                 if pending is not None:
                     cancelled += 1
                     pending = None
             # 2. execute the order sent at the previous bar's close
             if pending is not None:
                 if pending[0] == _ENTRY:
-                    if t < cutoff and t - tm[k - 1] <= max_gap:
+                    if entry_allowed(t, tm[k - 1], cutoff, max_gap):
                         _, side, qty, st, tg, sigm = pending
-                        px = op + side * slip
+                        px = entry_fill(op, side, slip)
                         p = _Pos()
                         p.side, p.qty, p.entry = side, qty, px
-                        p.stop = px - side * st * tick
+                        p.stop, p.target, p.tgt_trig = bracket_prices(
+                            px, side, st, tg, tick)
                         p.stop_ticks = st
-                        p.target = None if tg is None else px + side * tg * tick
-                        p.tgt_trig = (None if tg is None
-                                      else p.target + side * tick)
                         p.entry_min, p.entry_j, p.sig_min = t, a + k, sigm
                         p.slip_cost = slip_usd * qty
                         pos = p
@@ -378,38 +452,19 @@ def run_prepared(prep: Prepared, strategy: Strategy, spec: ContractSpec,
                         cancelled += 1
                 else:  # flat signal
                     if pos is not None:
-                        close_pos(op - pos.side * slip, "signal", k, True)
+                        close_pos(market_exit(op, pos.side, slip), "signal", k, True)
                 pending = None
             # 3. stop / target inside this bar (stop first)
             if pos is not None:
                 hi, lo = h[k], lw[k]
                 side = pos.side
-                # Worst unrealised point of the bar. If the stop fills in this
-                # bar the position never lost more than the stop fill, so use
-                # that price instead of the bar extreme.
-                stop_px = None
-                if side > 0:
-                    if lo <= pos.stop:
-                        gap = op < pos.stop
-                        stop_px = (op if gap else pos.stop) - slip
-                    worst = lo
-                else:
-                    if hi >= pos.stop:
-                        gap = op > pos.stop
-                        stop_px = (op if gap else pos.stop) + slip
-                    worst = hi
-                if stop_px is not None:
-                    worst = stop_px
+                px_x, why_x, worst = bar_exit(side, pos.stop, pos.target,
+                                              pos.tgt_trig, op, hi, lo, slip)
                 cand = day_real + (worst - pos.entry) * side * pos.qty * pv
                 if cand < day_min:
                     day_min = cand
-                if stop_px is not None:
-                    close_pos(stop_px, "stop_gap" if gap else "stop", k, True)
-                elif side > 0:
-                    if pos.tgt_trig is not None and hi >= pos.tgt_trig:
-                        close_pos(pos.target, "target", k, False)
-                elif pos.tgt_trig is not None and lo <= pos.tgt_trig:
-                    close_pos(pos.target, "target", k, False)
+                if px_x is not None:
+                    close_pos(px_x, why_x, k, why_x != "target")
             # 4. strategy decision at this bar's close
             ctx.n = a + k + 1
             ctx.ct_minute = ct[k]
@@ -447,7 +502,8 @@ def run_prepared(prep: Prepared, strategy: Strategy, spec: ContractSpec,
         if pending is not None:
             cancelled += 1
         if pos is not None:
-            close_pos(c[m - 1] - pos.side * slip, "cutoff_lastclose", m - 1, True)
+            close_pos(market_exit(c[m - 1], pos.side, slip), "cutoff_lastclose",
+                      m - 1, True)
         daily.append((sdate, day_real, day_trades, day_fees, day_min))
 
     return _build_result(trades, daily, prep, spec, cfg, strategy,
