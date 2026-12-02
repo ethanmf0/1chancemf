@@ -37,3 +37,10 @@ breakdown, bootstrap confidence interval (lower bound > 0), count all
 ideas tried (deflated Sharpe), probability of backtest overfitting for
 grids, +-1 tick price noise test. Live system: decay alarm vs backtest
 range. More markets (RTY, YM) from remaining Databento credit.
+
+## Live warm-up for stateful strategies (added 2026-12-02)
+
+The real client must replay at least 30 prior sessions of bars before
+trading, for stateful strategies such as mkt_intraday_mom. (Recorded in
+live/api_client.py notes too. The bot's current mid-session resume only
+replays the current session's earlier bars.)

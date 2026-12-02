@@ -11,6 +11,8 @@ Notes for whoever builds it:
 * Credentials come from .env only (names in .env.example): TOPSTEPX_USERNAME,
   TOPSTEPX_API_KEY, PROJECTX_ACCOUNT_ID. Never log them (live/alerts.py
   redacts known secrets).
+* Warm-up: the real client must replay at least 30 prior sessions of bars
+  before trading, for stateful strategies such as mkt_intraday_mom.
 * Build order from docs/BUILD_GUIDE.md: read-only account details first, then
   streaming bars, then positions/orders, and only then placing orders on a
   practice or Combine account at 1 micro.
