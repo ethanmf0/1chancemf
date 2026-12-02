@@ -104,9 +104,29 @@ def _read_rows(path: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
+def _migrate_header(path: Path, fields: list) -> None:
+    """If an older journal file has fewer columns (a prefix of `fields`),
+    rewrite it once with the new header; old rows keep their values and get
+    empty cells for the new columns. Any other mismatch is an error."""
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.reader(f))
+    old = rows[0]
+    if old == fields:
+        return
+    if fields[:len(old)] != old:
+        raise RuntimeError(f"{path.name}: header does not match the code")
+    pad = [""] * (len(fields) - len(old))
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(fields)
+        w.writerows(r + pad for r in rows[1:])
+
+
 def _append_row(path: Path, fields: list, row: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists() or path.stat().st_size == 0
+    if not new:
+        _migrate_header(path, fields)
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields)
         if new:
@@ -193,7 +213,9 @@ RUN_FIELDS = [
     "p_net", "alpha_raw", "alpha_used", "family_runs", "G0", "G1", "G2", "G3",
     "G4", "G5", "G6", "verdict", "ts_exp_net", "ts_pass_pct",
     "null_ts_exp_net_p95", "null_ts_pass_p95", "null_realised_ratio",
-    "runtime_s", "validator_version", "code_commit", "code_dirty", "report"]
+    "runtime_s", "validator_version", "code_commit", "code_dirty", "report",
+    "strat_daily_std", "null_daily_std", "daily_std_ratio", "strat_hold_min",
+    "null_hold_min", "var_warning"]
 
 
 def family_validation_runs(family: str, path: Path | None = None) -> int:
@@ -283,27 +305,34 @@ def topstep_metrics(daily: pd.DataFrame, contracts: int, idx: np.ndarray,
 # ---------------------------------------------------------------- matched null
 
 def null_inputs(trades: pd.DataFrame, daily: pd.DataFrame, tick: float) -> dict:
-    """What the matched null copies from a strategy's own trades."""
+    """What the matched null copies from a strategy's own trades.
+
+    Each trade gives ONE record (stop_ticks, target_ticks, max_hold_minutes)
+    sampled together. Only trades that exited by a flat signal carry a max
+    hold (their holding time). Trades that exited by stop, stop_gap, target or
+    the session cutoff carry none: the null reaches those exits through price
+    and the cutoff, so it is not forced out earlier than the strategy."""
     ct = trades["signal_bar_utc"].dt.tz_convert(bt.CHICAGO)
     stop = ((trades["entry_price"] - trades["stop_price"]).abs() / tick).round().astype(int)
     tgt = ((trades["entry_price"] - trades["target_price"]).abs() / tick).round()
-    pairs = [(int(s), None if pd.isna(t) else int(t))
-             for s, t in zip(stop, tgt)]
-    holds = ((trades["exit_utc"] - trades["entry_utc"]).dt.total_seconds() / 60
-             ).round().astype(int).tolist()
+    hold = ((trades["exit_utc"] - trades["entry_utc"]).dt.total_seconds() / 60
+            ).round().astype(int)
+    records = [(int(s_), None if pd.isna(t_) else int(t_),
+                int(h_) if r_ == "signal" else None)
+               for s_, t_, h_, r_ in zip(stop, tgt, hold, trades["exit_reason"])]
     sd = pd.to_datetime(daily["session_date"])
     return {
         "per_year": trades["session_date"].dt.year.value_counts().sort_index().to_dict(),
         "sessions_by_year": {int(y): sorted(g.tolist()) for y, g in
                              sd.groupby(sd.dt.year)},
         "minutes": (ct.dt.hour * 60 + ct.dt.minute).astype(int).tolist(),
-        "pairs": pairs, "holds": holds,
+        "records": records,
     }
 
 
 class MatchedRandom(Strategy):
     """Random entries copying a strategy's trade count per year, signal
-    time of day, (stop, target) pairs and holding times. Sides are 50/50.
+    time of day and (stop, target, max hold) records. Sides are 50/50.
     A scheduled entry that cannot fire (already in a position, no bar at
     that minute) carries to the next flat bar in the session, else is
     dropped."""
@@ -326,8 +355,8 @@ class MatchedRandom(Strategy):
         self._rng = rng
         self._queue: list = []
         self._entry_ts = None
-        self._hold = 1
-        self._next_hold = 1
+        self._hold = None
+        self._next_hold = None
 
     def params(self) -> dict:
         return {"seed": self.seed}
@@ -340,7 +369,7 @@ class MatchedRandom(Strategy):
         if ctx.pos_side != 0:
             if self._entry_ts is None:
                 self._entry_ts, self._hold = ctx.ts_min, self._next_hold
-            if ctx.ts_min - self._entry_ts >= self._hold - 1:
+            if self._hold is not None and ctx.ts_min - self._entry_ts >= self._hold - 1:
                 return Signal("flat")
             return None
         self._entry_ts = None
@@ -348,10 +377,57 @@ class MatchedRandom(Strategy):
             self._queue.pop(0)
             rng, inp = self._rng, self.inputs
             side = "buy" if rng.random() < 0.5 else "sell"
-            st, tg = inp["pairs"][int(rng.integers(0, len(inp["pairs"])))]
-            self._next_hold = inp["holds"][int(rng.integers(0, len(inp["holds"])))]
+            st, tg, hold = inp["records"][int(rng.integers(0, len(inp["records"])))]
+            self._next_hold = hold
             return Signal(side, 1, st, tg)
         return None
+
+
+def trade_stats(trades: pd.DataFrame, daily: pd.DataFrame) -> dict:
+    """Variance diagnostics at 1 contract: spread, holding time, exit mix."""
+    hold = ((trades["exit_utc"] - trades["entry_utc"]).dt.total_seconds() / 60
+            if len(trades) else pd.Series(dtype=float))
+    reasons = trades["exit_reason"].replace({"stop_gap": "stop",
+                                             "cutoff_lastclose": "cutoff"}
+                                            ).value_counts().to_dict()
+    return {"daily_std": float(daily["net_pnl"].std(ddof=1)) if len(daily) > 1 else 0.0,
+            "trade_std": float(trades["net_pnl"].std(ddof=1)) if len(trades) > 1 else 0.0,
+            "mean_hold": float(hold.mean()) if len(hold) else 0.0,
+            "reasons": {k: int(v) for k, v in reasons.items()},
+            "n": len(trades)}
+
+
+def variance_diagnostic(strat: dict, null_runs: list, band) -> dict:
+    """Strategy vs the mean of the null runs. Warns (never gates) when the
+    null's daily P&L spread is outside `band` times the strategy's."""
+    lo, hi = band
+    mean = lambda k: float(np.mean([r[k] for r in null_runs]))  # noqa: E731
+    tot = sum(sum(r["reasons"].values()) for r in null_runs) or 1
+    reasons = {}
+    for r in null_runs:
+        for k, c in r["reasons"].items():
+            reasons[k] = reasons.get(k, 0) + c
+    null = {"daily_std": mean("daily_std"), "trade_std": mean("trade_std"),
+            "mean_hold": mean("mean_hold"),
+            "reason_share": {k: c / tot for k, c in sorted(reasons.items())}}
+    n = sum(strat["reasons"].values()) or 1
+    strat_share = {k: c / n for k, c in sorted(strat["reasons"].items())}
+    if strat["daily_std"] > 0:
+        ratio = null["daily_std"] / strat["daily_std"]
+    else:                                   # strategy has no day-to-day spread
+        ratio = 1.0 if null["daily_std"] == 0 else math.inf
+    warning = None
+    if ratio < lo:
+        warning = (f"null daily P&L std is {ratio:.2f}x the strategy's (below {lo}): "
+                   "the null has LOWER variance, so G5 pass % may be biased IN FAVOUR "
+                   "of the strategy (the null passes the Combine less often)")
+    elif ratio > hi:
+        warning = (f"null daily P&L std is {ratio:.2f}x the strategy's (above {hi}): "
+                   "the null has HIGHER variance, so G5 pass % may be biased AGAINST "
+                   "the strategy (the null passes the Combine more often)")
+    return {"strategy": {**{k: strat[k] for k in ("daily_std", "trade_std", "mean_hold")},
+                         "reason_share": strat_share},
+            "null": null, "ratio": ratio, "warning": warning}
 
 
 def p_value(value: float, null_values) -> float:
@@ -365,7 +441,7 @@ def p_value(value: float, null_values) -> float:
 def run_null(pdata, base_trades, base_daily, spec, eng, contracts, rules, cfg,
              idx, n_seeds, seed_start, dll, log=None) -> dict:
     inp = null_inputs(base_trades, base_daily, spec.tick_size)
-    out = {k: [] for k in ("net", "exp_r", "pf", "ts_pass", "ts_net", "n")}
+    out = {k: [] for k in ("net", "exp_r", "pf", "ts_pass", "ts_net", "n", "stats")}
     for seed in range(seed_start, seed_start + n_seeds):
         t, d = backtest(pdata, MatchedRandom(seed, inp), spec, eng)
         if len(d) != len(base_daily):
@@ -376,6 +452,7 @@ def run_null(pdata, base_trades, base_daily, spec, eng, contracts, rules, cfg,
         out["exp_r"].append(m["exp_r"])
         out["pf"].append(m["pf"])
         out["n"].append(m["n"])
+        out["stats"].append(trade_stats(t, d))
         out["ts_pass"].append(tm["pass_pct"])
         out["ts_net"].append(tm["exp_net"])
         if log and (seed - seed_start + 1) % 25 == 0:
@@ -599,12 +676,15 @@ def validate(entry: dict, market: str, cfg: dict, *, contracts: int | None = Non
          "contracts": contracts, "dll": dll, "null_seeds": null_seeds,
          "null_seed_start": null_seed_start, "boot_paths": boot_paths,
          "base": base, "ts": ts_base, "sessions": len(daily),
-         "contract": spec.name, "null": None, "p": None}
+         "contract": spec.name, "null": None, "p": None, "var": None}
     if len(trades):
         log(f"[{market}] matched null x{null_seeds}")
         nl = run_null(pdata, trades, daily, spec, eng, contracts, rules, cfg,
                       idx, null_seeds, null_seed_start, dll, log)
         R["null"] = nl
+        R["var"] = variance_diagnostic(
+            trade_stats(trades, daily), nl["stats"],
+            cfg["gates"]["variance_ratio_warn"])
         R["p"] = {"net": p_value(base["net"], nl["net"]),
                   "exp_r": p_value(base["exp_r"], nl["exp_r"]),
                   "pf": p_value(base["pf"], nl["pf"]),
@@ -656,6 +736,8 @@ def render_report(R: dict, cfg: dict) -> str:
     if R["null"] and R["null"]["realised_ratio"] < g["null_realised_min_ratio"]:
         L += [f"**WARNING: the null realised only {R['null']['realised_ratio']:.0%} "
               f"of the strategy's trade count (below {g['null_realised_min_ratio']:.0%}).**", ""]
+    if R.get("var") and R["var"]["warning"]:
+        L += [f"**WARNING: {R['var']['warning']}.**", ""]
     if R["min_p"] is not None and R["alpha_used"] < R["min_p"]:
         L += [f"**WARNING: alpha used ({R['alpha_used']:.4f}) is below the smallest "
               f"p-value {R['null_seeds']} null runs can give ({R['min_p']:.4f}): "
@@ -689,6 +771,18 @@ def render_report(R: dict, cfg: dict) -> str:
             fin = [x for x in nv if math.isfinite(x)]
             L.append(f"| {label} | {sv:,.2f} | {np.mean(fin):,.2f} | "
                      f"{np.percentile(fin, pct):,.2f} | {pv:.4f} |")
+    if R.get("var"):
+        sv, nv = R["var"]["strategy"], R["var"]["null"]
+        mix = lambda d: ", ".join(f"{k} {v:.0%}" for k, v in d.items())  # noqa: E731
+        L += ["", "## Variance diagnostic (1 contract, per-run means for the null)", "",
+              "| | strategy | null |", "|---|---:|---:|",
+              f"| daily P&L std $ | {sv['daily_std']:.2f} | {nv['daily_std']:.2f} |",
+              f"| trade P&L std $ | {sv['trade_std']:.2f} | {nv['trade_std']:.2f} |",
+              f"| mean holding minutes | {sv['mean_hold']:.1f} | {nv['mean_hold']:.1f} |",
+              f"| exit mix | {mix(sv['reason_share'])} | {mix(nv['reason_share'])} |", "",
+              f"Daily std ratio null/strategy: {R['var']['ratio']:.2f} "
+              f"(warning outside {cfg['gates']['variance_ratio_warn'][0]}-"
+              f"{cfg['gates']['variance_ratio_warn'][1]}; warning only, not a gate)."]
     st = R["stress"]
     L += ["", "## Cost stress", "",
           f"- slippage {g['g3']['slippage_ticks']} ticks, fees x{g['g3']['fee_multiplier']}: "
@@ -757,6 +851,13 @@ def write_outputs(R: dict, cfg: dict, report_dir: Path | None = None,
         "runtime_s": round(R["runtime_s"], 1), "validator_version": VERSION,
         "code_commit": commit, "code_dirty": dirty,
         "report": path.name,
+        **({} if not R.get("var") else {
+            "strat_daily_std": round(R["var"]["strategy"]["daily_std"], 3),
+            "null_daily_std": round(R["var"]["null"]["daily_std"], 3),
+            "daily_std_ratio": round(R["var"]["ratio"], 3),
+            "strat_hold_min": round(R["var"]["strategy"]["mean_hold"], 2),
+            "null_hold_min": round(R["var"]["null"]["mean_hold"], 2),
+            "var_warning": R["var"]["warning"] is not None}),
     }
     _append_row(runs_path or RUNS_CSV, RUN_FIELDS, row)
     return path
@@ -769,6 +870,8 @@ def gate_table(R: dict) -> str:
         lines.append(f"  {k} {v['status']:<4} {v['detail']}")
     if R["null"] and R["null"]["realised_ratio"] < 0.9:
         lines.append("  WARNING null realised < 90% of the strategy's trade count")
+    if R.get("var") and R["var"]["warning"]:
+        lines.append(f"  WARNING {R['var']['warning']}")
     return "\n".join(lines)
 
 

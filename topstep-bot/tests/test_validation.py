@@ -18,6 +18,7 @@ SPEC = bt.ContractSpec("T", "NQ", 0.25, 20.0, 2.5)
 ENG = bt.default_engine_config()
 RULES = ts.load_rules()
 SENS = {"stop_ticks": {"type": "int", "min": 1, "max": 4000}}
+DUMMY_P = 17 / 41         # exact p(net) of the seed-7 dummy vs its matched null
 
 
 # ------------------------------------------------------------ synthetic world
@@ -239,6 +240,7 @@ def _trade_frame():
         "exit_utc": sig + pd.Timedelta(minutes=1) + pd.to_timedelta(
             [4, 8, 15, 2, 21, 9], unit="min"),
         "entry_price": [100.0] * n,
+        "exit_reason": ["signal", "stop", "target", "cutoff", "stop_gap", "signal"],
         "stop_price": [99.0, 98.5, 99.0, 99.5, 98.0, 99.0],
         "target_price": [102.0, np.nan, 101.0, np.nan, 103.0, 102.5],
     })
@@ -251,8 +253,9 @@ def test_matched_null_copies_counts_minutes_pairs_and_holds():
     assert inp["per_year"] == {2019: 4, 2020: 2}
     # UTC -> Chicago: CST in March 2019 and Feb 2020, CDT in June/July 2019
     assert inp["minutes"] == [570, 600, 690, 720, 690, 720]
-    assert inp["pairs"] == [(4, 8), (6, None), (4, 4), (2, None), (8, 12), (4, 10)]
-    assert inp["holds"] == [4, 8, 15, 2, 21, 9]
+    # (stop ticks, target ticks, max hold): only signal exits keep a max hold
+    assert inp["records"] == [(4, 8, 4), (6, None, None), (4, 4, None),
+                              (2, None, None), (8, 12, None), (4, 10, 9)]
     a, b = v.MatchedRandom(5, inp), v.MatchedRandom(5, inp)
     c = v.MatchedRandom(6, inp)
     assert a.schedule == b.schedule and a.schedule != c.schedule
@@ -269,7 +272,7 @@ def test_matched_null_run_respects_one_position_and_copied_sets(tmp_path, reg):
     pdata = v.load_period("nq", "validation", cfg_2019(), ENG, LOADER)
     trades, daily = v.backtest(pdata, Edge(), SPEC, ENG)
     inp = v.null_inputs(trades, daily, SPEC.tick_size)
-    assert inp["pairs"] == [(40, None)] * 250 and set(inp["holds"]) == {1}
+    assert inp["records"] == [(40, None, 1)] * 250      # exited by flat signal
     nt, _ = v.backtest(pdata, v.MatchedRandom(3, inp), SPEC, ENG)
     assert 240 <= len(nt) <= 250
     nt = nt.sort_values("entry_utc")
@@ -282,6 +285,124 @@ def test_matched_null_run_respects_one_position_and_copied_sets(tmp_path, reg):
     sig_min = (nt.signal_bar_utc.dt.tz_convert(CT).dt.hour * 60
                + nt.signal_bar_utc.dt.tz_convert(CT).dt.minute)
     assert (sig_min >= 9 * 60 + 59).all() and (sig_min <= 10 * 60 + 5).all()
+
+
+# ------------------------------------------------------------ null records / variance
+
+def _fake_ctx(pos_side=0, ct_minute=0, ts_min=0):
+    from types import SimpleNamespace
+    return SimpleNamespace(pos_side=pos_side, ct_minute=ct_minute, ts_min=ts_min)
+
+
+def _inputs(records):
+    return {"per_year": {2019: 0}, "sessions_by_year": {2019: [pd.Timestamp("2019-01-02")]},
+            "minutes": [0], "records": records}
+
+
+def test_null_sampled_record_keeps_stop_target_and_hold_from_the_same_trade():
+    records = [(10, 20, 5), (11, None, None), (12, 22, 7)]
+    mr = v.MatchedRandom(1, _inputs(records))
+    mr._queue = [0] * 300
+    seen = set()
+    for _ in range(300):
+        sig = mr.on_bar(_fake_ctx())
+        seen.add((sig.stop_ticks, sig.target_ticks, mr._next_hold))
+    assert seen == set(records)            # whole records, never mixed fields
+
+
+def test_stop_target_exits_get_no_max_hold_and_signal_exits_get_theirs():
+    # a trade that exited by stop/target/cutoff: the null is never timed out
+    mr = v.MatchedRandom(1, _inputs([(11, None, None)]))
+    mr._queue = [0]
+    assert mr.on_bar(_fake_ctx()).stop_ticks == 11
+    for minute in range(0, 5000, 7):
+        assert mr.on_bar(_fake_ctx(pos_side=1, ts_min=minute)) is None
+    # a trade that exited by flat signal after 5 minutes: flat after 5 minutes
+    mr = v.MatchedRandom(1, _inputs([(10, 20, 5)]))
+    mr._queue = [0]
+    mr.on_bar(_fake_ctx())
+    assert mr.on_bar(_fake_ctx(pos_side=1, ts_min=1000)) is None   # entry bar
+    for m in (1001, 1002, 1003):
+        assert mr.on_bar(_fake_ctx(pos_side=1, ts_min=m)) is None
+    sig = mr.on_bar(_fake_ctx(pos_side=1, ts_min=1004))            # exits at +5
+    assert sig is not None and sig.side == "flat"
+
+
+def test_trade_stats_and_variance_diagnostic_ratio_and_warning():
+    t = _trade_frame()
+    t["net_pnl"] = [10.0, -10.0, 20.0, -20.0, 30.0, -30.0]
+    daily = pd.DataFrame({"net_pnl": [10.0, -10.0, 30.0, -30.0]})
+    st = v.trade_stats(t, daily)
+    assert st["daily_std"] == pytest.approx(daily.net_pnl.std(ddof=1))
+    assert st["trade_std"] == pytest.approx(t.net_pnl.std(ddof=1))
+    assert st["reasons"] == {"signal": 2, "stop": 2, "target": 1, "cutoff": 1}
+    assert st["mean_hold"] == pytest.approx(np.mean([4, 8, 15, 2, 21, 9]))
+    strat = {**st, "daily_std": 10.0}
+    low = [{"daily_std": 6.0, "trade_std": 1.0, "mean_hold": 5.0, "reasons": {"stop": 1}, "n": 1},
+           {"daily_std": 8.0, "trade_std": 3.0, "mean_hold": 7.0, "reasons": {"signal": 3}, "n": 3}]
+    d = v.variance_diagnostic(strat, low, [0.80, 1.25])
+    assert d["ratio"] == pytest.approx(0.7) and "LOWER variance" in d["warning"]
+    assert "IN FAVOUR of the strategy" in d["warning"]
+    assert d["null"]["mean_hold"] == 6.0 and d["null"]["trade_std"] == 2.0
+    assert d["null"]["reason_share"] == {"signal": 0.75, "stop": 0.25}
+    ok = v.variance_diagnostic(strat, [{**low[0], "daily_std": 10.0}], [0.80, 1.25])
+    assert ok["ratio"] == 1.0 and ok["warning"] is None
+    high = v.variance_diagnostic(strat, [{**low[0], "daily_std": 13.0}], [0.80, 1.25])
+    assert "HIGHER variance" in high["warning"] and "AGAINST" in high["warning"]
+    narrow = v.variance_diagnostic(strat, low, [0.60, 1.25])    # band from config
+    assert narrow["warning"] is None
+
+
+def test_variance_diagnostic_is_in_the_report_and_the_journal_row(tmp_path, reg):
+    entry = entry_for(Edge(), reg)
+    R = run_validate(entry, lambda ov: Edge(**(ov or {})), tmp_path)
+    var = R["var"]
+    assert set(var["strategy"]) == {"daily_std", "trade_std", "mean_hold", "reason_share"}
+    assert var["strategy"]["reason_share"] == {"signal": 1.0}
+    assert var["null"]["reason_share"].get("signal", 0) > 0.99      # same exits
+    # the planted edge earns exactly $10 every session (std 0), the null does not
+    assert var["strategy"]["daily_std"] == 0 and var["ratio"] == float("inf")
+    assert "HIGHER variance" in var["warning"]
+    same = v.variance_diagnostic({"daily_std": 0.0, "trade_std": 0.0, "mean_hold": 1.0,
+                                  "reasons": {"stop": 1}, "n": 1},
+                                 [{"daily_std": 0.0, "trade_std": 0.0, "mean_hold": 1.0,
+                                   "reasons": {"stop": 1}, "n": 1}], [0.8, 1.25])
+    assert same["ratio"] == 1.0 and same["warning"] is None
+    text = v.render_report(R, cfg_2019())
+    assert "## Variance diagnostic" in text and "daily P&L std $" in text
+    assert "exit mix" in text and "Daily std ratio null/strategy" in text
+    # force a warning: the text appears at the top and in the console table
+    R["var"] = v.variance_diagnostic(
+        {**var["strategy"], "reasons": {"stop": 1}, "daily_std": 100.0},
+        [{"daily_std": 10.0, "trade_std": 1.0, "mean_hold": 1.0, "reasons": {"stop": 1}, "n": 1}],
+        cfg_2019()["gates"]["variance_ratio_warn"])
+    assert "WARNING: null daily P&L std is 0.10x" in v.render_report(R, cfg_2019())
+    assert "WARNING null daily P&L std" in v.gate_table(R)
+    p = v.write_outputs(R, cfg_2019(), tmp_path / "rep", tmp_path / "runs.csv")
+    row = pd.read_csv(tmp_path / "runs.csv").iloc[-1]
+    assert row.daily_std_ratio == pytest.approx(0.1) and bool(row.var_warning)
+    assert row.strat_daily_std == 100.0 and row.null_daily_std == 10.0
+    assert row.strat_hold_min == 1.0 and row.null_hold_min == 1.0
+
+
+def test_journal_header_migration_keeps_old_rows(tmp_path):
+    path = tmp_path / "runs.csv"
+    old = v.RUN_FIELDS[:-6]
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        import csv as _csv
+        w = _csv.writer(f)
+        w.writerow(old)
+        w.writerow(["x"] * len(old))
+    v._append_row(path, v.RUN_FIELDS, {"validation_id": "new", "var_warning": True})
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    assert list(rows.columns) == v.RUN_FIELDS
+    assert rows.validation_id.tolist() == ["x", "new"]
+    assert rows.var_warning.tolist() == ["", "True"]
+    assert rows.loc[0, "report"] == "x"          # old values untouched
+    bad = tmp_path / "bad.csv"
+    bad.write_text("other,header\n1,2\n")
+    with pytest.raises(RuntimeError, match="header"):
+        v._append_row(bad, v.RUN_FIELDS, {})
 
 
 # ------------------------------------------------------------ planted edge
@@ -312,7 +433,7 @@ def test_planted_edge_passes_g1_and_g2_and_the_dummy_fails_g2(tmp_path, reg):
     D = run_validate(dentry, lambda ov: DummyStrategy(**{**params, **(ov or {})}),
                      tmp_path)
     assert D["base"]["n"] == 296 and D["base"]["net"] < 0
-    assert D["p"]["net"] == pytest.approx(4 / 41)            # fixed seeds: exact
+    assert D["p"]["net"] == pytest.approx(DUMMY_P)           # fixed seeds: exact
     assert D["gates"]["G1"]["status"] == "FAIL"
     assert D["gates"]["G2"]["status"] == "FAIL"
     assert D["verdict"] == "FAIL"

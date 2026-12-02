@@ -31,6 +31,8 @@ gates:
     max_drop_of_base_net: 0.50    # a variation below (1 - this) x base net fails
   g5_null_percentile: 95
   null_realised_min_ratio: 0.90   # warn if null trades / target trades < this
+  variance_ratio_warn: [0.80, 1.25]   # warn (not a gate) if null/strategy daily
+                                    # P&L std is outside this band
   walk_forward: {train_years: 3, test_years: 1, step_years: 1}
 
 family_warn_after_runs: 3
