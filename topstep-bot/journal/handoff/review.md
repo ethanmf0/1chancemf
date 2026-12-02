@@ -1,46 +1,112 @@
-# Review: topstep_sim plan (journal/handoff/plan.md)
+# Brief: Step 7 validation tests and strategy journal
 
-Reviewed 2026-12-02 by Claude (chat). Plan approved with the answers and
-changes below. Build it. The original brief is now in
-journal/handoff/archive/2026-12-02_step6_brief.md (still applies).
+Written 2026-12-02 by Claude (chat). Read CLAUDE.md and Step 7 of
+docs/BUILD_GUIDE.md first. Write the plan to journal/handoff/plan.md and
+wait for approval. No strategy work in this step: build the exam, test it
+with the dummy and synthetic data only.
 
-## Answers to your questions
+## Why this design
 
-1. Floor after a payout - real rule found. Topstep's payout policy FAQ
-   (help.topstep.com/en/articles/8284233): "Your MLL is set to $0 after
-   your first Payout." "If it's already at $0, it stays there." "The
-   remaining balance becomes your effective loss floor."
-   So: on the FIRST payout, set the floor to 0 even if it was below 0
-   (this can raise it). After that it stays at 0. I added
-   `xfa.mll_after_payout: 0` to config/topstep_50k.yaml - read it from
-   there. Add a test: floor at -1,500, balance 1,600, payout 800,
-   balance 800, floor becomes 0, so a -800 intraday dip breaches.
-2. Trading days: yes. 2-day minimum counts days with >= 1 trade; the
-   60-day timeout counts all sessions.
-3. Rolling starts: yes, skip starts with < 180 sessions left and report
-   the count. Say in the summary that rolling starts overlap.
-4. Calendar blocks for bootstrap: 1.45 calendar days per session
-   (365/252) instead of 1.4.
-5. Leaving out resets, Live Funded Account and the DLL 4,000 cap: fine.
+Step 6 showed the random dummy at 10 micros passes the bootstrap Combine
+5-22% of the time and loses only about $29 per attempt (10 seeds, ES
+2019-2022). Topstep's published 2025 pass rate is 16.8%. So beating 16.8%,
+or a slightly positive expected net, proves nothing. Every strategy is
+judged against a MATCHED RANDOM baseline: random entries that copy the
+strategy's trade count, timing, stops, targets and holding times. A
+strategy counts only if it clearly beats that baseline.
 
-## Changes
+## Periods (fixed, write them in config/validation.yaml)
 
-a. Order inside a day: check the floor breach BEFORE the pass check. A
-   day that touches the floor intraday fails even if it closes above
-   the target. Test it.
-b. Date range: add `--start` / `--end` (session dates) so the same run
-   can be simulated on 2010-2018 and on 2019-2022 separately. Put the
-   range in the summary and the journal row.
-c. Combine contracts: cap at 50 micros from config and warn if a grid
-   value exceeds it.
-d. Winning days after a payout: the day the payout is requested does not
-   count toward the next 5 (payout policy). Test it.
-e. Bootstrap needs at least 180 sessions in the selected range; refuse
-   otherwise.
+- development: 2010-06-07 to 2018-12-31 (ideas, tuning)
+- validation: 2019-01-01 to 2022-12-31 (gates below; no re-tuning after
+  looking at these results)
+- holdout: 2023+ (never loaded in this step; keep the existing guards)
+
+## Components (research/validation.py unless the plan argues otherwise)
+
+1. Strategy registry: journal/strategy_registry.csv, append-only.
+   Before a strategy version is tested, register it: id, name, version,
+   date, one-sentence hypothesis (why it should work), market(s),
+   parameter values and the sensitivity ranges. Validation refuses
+   unregistered versions. Count validation-period runs per strategy
+   family; print a warning in every report once a family has had more
+   than 3 (each extra look makes a lucky pass more likely).
+
+2. Matched random baseline (null).
+   From a strategy's backtest trades.csv, build a MatchedRandom strategy:
+   same number of trades per session_date-year, entries drawn from the
+   strategy's own Chicago time-of-day distribution, sides 50/50, same
+   stop_ticks and target_ticks per trade (sample from the strategy's own
+   list), max holding time sampled from the strategy's own holding times
+   (exit by flat signal when reached). Run it through the same backtester
+   for N seeds (default 100, configurable). It must respect one position
+   at a time and the same cutoffs as every strategy.
+   Output the null distribution of: net $, expectancy R, profit factor,
+   and the Topstep sim bootstrap pass % and expected net $ per attempt
+   (use 1,000 bootstrap paths per null run to keep it fast).
+   p-value = share of null runs >= the strategy, per metric.
+
+3. Cost stress: rerun with slippage 2 ticks per side and fees x1.5.
+
+4. Sensitivity: each parameter listed in the registry moved one at a time
+   to -20%, -10%, +10%, +20% (rounded to valid values). Report net and
+   expectancy for each, the share that stay profitable, and the worst one.
+
+5. Walk-forward (only if the strategy declares a parameter grid): tune on
+   3 years, test on the next 1 year, slide by 1 year, development period
+   only; report the joined out-of-sample results. Strategies without a
+   grid skip it with "n/a".
+
+6. Report: journal/validation/<strategy_id>_<period>_<date>.md plus a row
+   in journal/validation_runs.csv. One PASS/FAIL line per gate, the
+   numbers behind it, and the overall verdict.
+
+## Gates (all on the validation period, at the chosen contract size)
+
+- G0 sample: at least 100 trades in the validation period, else verdict
+  "insufficient evidence" (not FAIL, not PASS).
+- G1 after-cost edge: net > 0 AND expectancy R > 0.
+- G2 beats random: p < 0.05 for net $ against the matched null.
+- G3 cost stress: still net > 0 with 2-tick slippage and fees x1.5.
+- G4 sensitivity: at least 70% of the variations profitable and none
+  losing more than 50% of the base net.
+- G5 Topstep economics: bootstrap expected net $ per attempt > 0 AND above
+  the null's 95th percentile; pass % above the null's 95th percentile.
+- G6 walk-forward: joined out-of-sample net > 0 (or n/a).
+- Advisory (not a gate): the same strategy on the other market. Report
+  it; do not fail on it.
+
+Thresholds live in config/validation.yaml, not in code.
+
+## Tests (synthetic data, hand-checkable)
+
+- Registry: unregistered version refused; family run count and warning.
+- Matched null copies trade count per year, stop/target sets and the
+  time-of-day distribution (check with a fixed seed).
+- p-value arithmetic, including ties.
+- Planted edge: synthetic bars where price always rises 5 ticks in the
+  minute after 10:00 CT. A strategy that buys 09:59 CT must PASS G1-G2;
+  the dummy on the same bars must FAIL G2. This proves the exam can tell
+  an edge from noise.
+- Cost stress and sensitivity produce the expected variations.
+- Walk-forward windows: correct dates, no overlap of train and test,
+  never outside the development period.
+- Holdout guard: any date >= 2023 refused.
+- Gate thresholds read from config.
+
+## Run when built
+
+Register the dummy (hypothesis: "none, random baseline") and run the full
+validation for nq and es at 10 micros, 2019-2022, null seeds 100. Expected
+result: G1/G2/G5 FAIL (no edge). If the dummy passes G2, something is
+wrong: stop and report.
+
+Then time it: full validation for one market should finish in under
+about 20 minutes. If it is slower, say so and propose a fix before
+optimising anything.
 
 ## When done
 
-Run the dummy (latest seed-1 runs, real fees) on nq and es, contracts
-1, 3, 10, DLL off and on, for 2010-2018 and 2019-2022. Commit, do not
-push. Write journal/handoff/result.md with the results table, test names
-and files changed.
+Commit, do not push. Write journal/handoff/result.md: what was built,
+test names, the dummy reports (gate table for nq and es), runtime, files
+changed.
