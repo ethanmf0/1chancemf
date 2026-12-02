@@ -264,7 +264,7 @@ def test_matched_null_copies_counts_minutes_pairs_and_holds():
         per_year[d.year] = per_year.get(d.year, 0) + len(mins)
         assert d in set(pd.to_datetime(daily.session_date))
         assert all(m in set(inp["minutes"]) for m in mins)
-        assert mins == sorted(mins)
+        assert mins == sorted(mins, key=v.session_offset)
     assert per_year == {2019: 4, 2020: 2}
 
 
@@ -297,6 +297,42 @@ def _fake_ctx(pos_side=0, ct_minute=0, ts_min=0):
 def _inputs(records):
     return {"per_year": {2019: 0}, "sessions_by_year": {2019: [pd.Timestamp("2019-01-02")]},
             "minutes": [0], "records": records}
+
+
+def test_null_slots_are_compared_in_session_order_not_clock_order():
+    # slot 08:30 CT (510). The session opens 17:00 CT (1020) the evening
+    # before, so at 17:00 and at 23:59 the slot is still in the future.
+    assert v.session_offset(1020) == 0 and v.session_offset(0) == 420
+    assert v.session_offset(510) == 930 and v.session_offset(959) == 1379
+    mr = v.MatchedRandom(1, _inputs([(10, None, None)]))
+    mr._queue = [510]
+    for early in (1020, 1100, 1439, 0, 300, 509):
+        assert mr.on_bar(_fake_ctx(ct_minute=early)) is None, early
+    assert mr.on_bar(_fake_ctx(ct_minute=510)) is not None       # on time
+    mr._queue = [510]
+    assert mr.on_bar(_fake_ctx(ct_minute=600)) is not None       # carried late
+    mr._queue = [1030, 510]           # evening slot sorts before morning slot
+    mr._queue.sort(key=v.session_offset)
+    assert mr._queue == [1030, 510]
+
+
+def test_null_entries_follow_the_strategys_time_of_day_with_evening_bars():
+    morning = BARS[BARS["session_date"] < pd.Timestamp("2019-02-01")]
+    evening = morning.copy()
+    for col in ("ts_utc", "ts_chicago"):
+        evening[col] = evening[col] - pd.Timedelta(hours=16)   # 09:00 -> 17:00 prev day
+    bars = pd.concat([evening, morning]).sort_values("ts_utc").reset_index(drop=True)
+    cfg = cfg_2019()
+    cfg["periods"]["validation"] = {"start": "2019-01-01", "end": "2019-12-31"}
+    pdata = v.load_period("nq", "validation", cfg, ENG, lambda *a: (bars, None))
+    trades, daily = v.backtest(pdata, Edge(), SPEC, ENG)
+    assert len(trades) > 15
+    inp = v.null_inputs(trades, daily, 0.25)
+    for seed in (1, 2, 3):
+        nt, _ = v.backtest(pdata, v.MatchedRandom(seed, inp), SPEC, ENG)
+        assert len(nt) > 10
+        ct = nt["entry_ct"].dt.hour * 60 + nt["entry_ct"].dt.minute
+        assert ((ct >= 10 * 60) & (ct <= 10 * 60 + 6)).all(), sorted(set(ct))
 
 
 def test_null_sampled_record_keeps_stop_target_and_hold_from_the_same_trade():

@@ -330,6 +330,16 @@ def null_inputs(trades: pd.DataFrame, daily: pd.DataFrame, tick: float) -> dict:
     }
 
 
+SESSION_OPEN_CT = 17 * 60     # a session opens 17:00 CT the previous evening
+
+
+def session_offset(ct_minute: int) -> int:
+    """Minutes since the 17:00 CT session open (0..1439). Chicago minutes of
+    day wrap at midnight inside a session (17:00 = 1020 ... 08:30 = 510 comes
+    LATER than 1020), so slots must be compared in session order."""
+    return (int(ct_minute) - SESSION_OPEN_CT) % 1440
+
+
 class MatchedRandom(Strategy):
     """Random entries copying a strategy's trade count per year, signal
     time of day and (stop, target, max hold) records. Sides are 50/50.
@@ -351,7 +361,7 @@ class MatchedRandom(Strategy):
                               rng.integers(0, len(mins), n)):
                 self.schedule.setdefault(pd.Timestamp(sess[si]), []).append(mins[mi])
         for v in self.schedule.values():
-            v.sort()
+            v.sort(key=session_offset)
         self._rng = rng
         self._queue: list = []
         self._entry_ts = None
@@ -373,7 +383,7 @@ class MatchedRandom(Strategy):
                 return Signal("flat")
             return None
         self._entry_ts = None
-        if self._queue and self._queue[0] <= ctx.ct_minute:
+        if self._queue and session_offset(self._queue[0]) <= session_offset(ctx.ct_minute):
             self._queue.pop(0)
             rng, inp = self._rng, self.inputs
             side = "buy" if rng.random() < 0.5 else "sell"
