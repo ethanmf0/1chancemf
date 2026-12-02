@@ -72,7 +72,8 @@ def dev_period() -> tuple:
 class FakeBroker(BrokerClient):
     def __init__(self, prep: bt.Prepared, spec: bt.ContractSpec,
                  eng: bt.EngineConfig, rules: ts.Rules | None = None,
-                 mode: str = "combine", faults: Faults | None = None):
+                 mode: str = "combine", faults: Faults | None = None,
+                 halt_on_liquidation: bool = True):
         first, last = prep.dates[0], prep.dates[-1]
         if last >= pd.Timestamp(eng.holdout_start):
             raise bt.HoldoutError(f"replay reaches {last.date()}: holdout refused")
@@ -98,6 +99,10 @@ class FakeBroker(BrokerClient):
         self.peak = self.balance
         self.prev_eod = self.balance
         self.liquidated = False
+        # A real Topstep account that touches its floor is closed and takes no
+        # more orders. Parity runs over many years switch this off so the
+        # dummy keeps trading as it does in the backtester.
+        self.halt_on_liquidation = halt_on_liquidation
         self.realised_today = 0.0
         self.pos: Optional[_Pos] = None
         self.pending: Optional[Order] = None
@@ -156,7 +161,8 @@ class FakeBroker(BrokerClient):
             return
         k, t, op = self.k, self._tm[self.k], self._o[self.k]
         if o.kind == "entry":
-            if (self.pos is None and not self.liquidated
+            if (self.pos is None
+                    and not (self.liquidated and self.halt_on_liquidation)
                     and bt.entry_allowed(t, self._tm[k - 1], self.cutoff, self.max_gap)):
                 self._open(o, op, t)
             else:

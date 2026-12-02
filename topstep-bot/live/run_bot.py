@@ -350,13 +350,14 @@ def build_replay(bars, sessions, strategy: Strategy, spec: bt.ContractSpec,
                  out_dir: Path | None = None, strategy_id: str | None = None,
                  mode: str = "combine", faults: Faults | None = None,
                  rules: ts.Rules | None = None, stop_file: Path | None = None,
-                 log_idle: bool = False, quiet: bool = True):
+                 log_idle: bool = False, quiet: bool = True,
+                 halt_on_liquidation: bool = True):
     """FakeBroker + Bot over prepared bars. The engine's flatten time is the
     risk config's, so the bot and the broker agree on the cutoff."""
     eng = dataclasses.replace(eng, flat_time_ct=risk_cfg.flatten_time_ct)
     prep = bt.prepare(bars, sessions, eng)
     rules = rules or ts.load_rules()
-    broker = FakeBroker(prep, spec, eng, rules, mode, faults)
+    broker = FakeBroker(prep, spec, eng, rules, mode, faults, halt_on_liquidation)
     out = Path(out_dir) if out_dir else None
     alerts = Alerts(out / "alerts.log" if out else None, quiet=quiet)
     decisions = DecisionLog(out / "decisions.csv" if out else None, log_idle)

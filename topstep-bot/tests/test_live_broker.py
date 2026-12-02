@@ -314,3 +314,25 @@ def test_the_network_guard_blocks_connections():
     with pytest.raises(RuntimeError):
         socket.create_connection(("example.com", 80))
     s.close()
+
+
+def _blown(halt):
+    bars = bars_from_prices([100, 100, 100] + [100 - 40 * i for i in range(1, 30)] + [100.0] * 10)
+    b = fb(bars, halt_on_liquidation=halt)
+    b.start_session(0)
+    for k in range(3):
+        b.begin_bar(k); b.fill_open_orders(); b.process_bar(); b.end_bar()
+    b.place_bracket(1, 1, 4000, None, "c1")
+    k = 3
+    while not b.liquidated:
+        b.begin_bar(k); b.fill_open_orders(); b.process_bar(); b.end_bar(); k += 1
+    b.flatten_all("test")
+    b.place_bracket(1, 1, 40, None, "c2")
+    b.begin_bar(k); b.fill_open_orders(); b.process_bar(); b.end_bar()
+    return b
+
+
+def test_a_liquidated_account_takes_no_more_entries_unless_parity_mode_is_on():
+    assert _blown(True).positions() == []                    # the account is closed
+    assert len([f for f in _blown(True).fills() if f.is_entry]) == 1
+    assert len(_blown(False).positions()) == 1               # parity runs keep trading
