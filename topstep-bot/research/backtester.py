@@ -203,6 +203,8 @@ def prepare(bars: pd.DataFrame, sessions: pd.DataFrame | None,
     if sessions is not None and len(sessions):
         e = sessions[sessions["closed_at_end"]]
         for d, last in zip(e["session_date"], e["last_bar_ct"]):
+            if pd.isna(last):  # closed session with no bars
+                continue
             early[pd.Timestamp(d)] = int(pd.Timestamp(last).timestamp() // 60) + 1
     cutoffs, kinds = [], []
     for d in dates:

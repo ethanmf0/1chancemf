@@ -542,3 +542,13 @@ def test_dummy_is_seeded_and_reproducible():
     assert len(a) > 5
     pd.testing.assert_frame_equal(a, b)
     assert len(a) != len(c) or not a.entry_bar.equals(c.entry_bar)
+
+
+def test_closed_session_with_no_bars_in_sessions_table_is_ignored():
+    sess = pd.DataFrame({
+        "session_date": [pd.Timestamp("2020-03-02"), pd.Timestamp("2020-03-03")],
+        "closed_at_end": [True, False],
+        "last_bar_ct": [pd.NaT, pd.Timestamp("2020-03-03 08:35", tz=CT)],
+    })
+    res, _ = run(make_bars(flat(6)), {2: buy()}, sessions=sess)
+    assert len(res.trades) == 1
