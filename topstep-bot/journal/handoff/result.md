@@ -1,100 +1,91 @@
-# Result: Step 7 validation exam
+# Result: matched null fix and re-run
 
-Code commit: 675cca3. Full suite: 127 passed (24 new in tests/test_validation.py,
-1 new regression test in tests/test_backtester.py).
+Code commits: 8404f44 (review's fix), 717a943 (second bug found while checking).
+Full suite: 134 passed (31 in tests/test_validation.py).
 
-## What was built
+## What changed
 
-- `config/validation.yaml`: periods (development 2010-06-07..2018-12-31,
-  validation 2019-01-01..2022-12-31, holdout never loaded), defaults, every gate
-  threshold, `g2_alpha_adjust: bonferroni`.
-- `research/validation.py`: registry (journal/strategy_registry.csv,
-  append-only; unregistered versions and changed parameters refused), matched
-  random null (`MatchedRandom`), cost stress, sensitivity, walk-forward
-  (only with a parameter grid), gates G0-G6 + advisory other market, markdown
-  report in journal/validation/ and a row in journal/validation_runs.csv.
-- `research/backtester.py`: `run_backtest` split into `prepare` +
-  `run_prepared` (no behaviour change). `strategies/base.py`: optional
-  `Strategy.param_grid()` hook.
-- Bars before a period start (60 calendar days) are run as indicator warm-up;
-  trades there are ignored.
-- G2 alpha = 0.05 / family validation runs including this one (shown raw and
-  used in the report). With 100 null seeds the smallest possible p is 1/101 =
-  0.0099, so from the 6th validation run of a family G2 cannot pass without
-  more null seeds; the report warns.
+1. **Review's fix** (8404f44): the null samples (stop_ticks, target_ticks,
+   max hold) as ONE record from one strategy trade. Only trades that exited by
+   a flat signal carry a max hold (their holding minutes); stop, stop_gap,
+   target, cutoff and cutoff_lastclose exits carry none. Variance diagnostic
+   added to every report and journal row (daily and trade P&L std, mean
+   holding minutes, exit mix, null/strategy daily std ratio; WARNING outside
+   the 0.80-1.25 band from config/validation.yaml, direction stated, never a
+   gate). The journal header gained 6 columns; the file is migrated once,
+   old rows keep their values.
+2. **Second bug, found by me while checking the diagnostics** (717a943): the
+   null scheduled entries by Chicago minute of day, but a session runs
+   17:00 CT -> 16:00 CT, so minutes wrap at midnight. An 08:30 slot (510)
+   compared as "510 <= 1020" and fired at the 17:00 session open. Null entries
+   were ~85% in the evening (hours 17-23) instead of 08:30-14:30. This affected
+   both the original null and the review's fix. Now slots are compared in
+   session order (minutes since 17:00). The two validation runs made after
+   the review's fix alone (family runs 3 and 4) used the buggy schedule;
+   their holding-time numbers below are inflated by thin evening trades.
+   Runs 1-2 (original null) also had it.
+   Not tuning: the schedule was simply wrong against the spec ("entries drawn
+   from the strategy's own Chicago time-of-day distribution").
 
-## Change (a): refactor regression check
+## Final dummy gate tables (run 5 and 6, code 717a943), 10 micros, 2019-2022, null seeds 1-100
 
-Dummy seed 1 on nq and es, 2010-2022, rerun after the split (not written to the
-journal). trades.csv and daily.csv are byte-identical to the earlier runs
-20261202-015553_dummy_nq_MNQ_s1 and 20261202-015559_dummy_es_MES_s1. nq: 3997
-trades, net -10,294.34, fees 4,876.34, max DD 10,423.08. es: 3659 trades, net
--8,853.98, fees 4,463.98, max DD 10,220.63. All match the journal rows.
-Test: `test_run_backtest_equals_prepare_plus_run_prepared_and_prep_is_reusable`.
-
-## Dummy validation, 10 micros, 2019-2022, 100 null seeds (1-100)
-
-Registered as dummy-2.0.0 (hypothesis "None: random-entry baseline, no edge
-expected."). The dummy FAILS G2 on both markets, as it should. Full reports:
-journal/validation/dummy-2.0.0_{nq,es}_validation_2026-12-02.md.
-
+nq / MNQ, 1,303 trades, null realised 98%:
 ```
-dummy-2.0.0 | nq/MNQ | 10 micros | trades 1303 | verdict FAIL
-  G0 PASS 1303 trades (need >= 100)
-  G1 FAIL net $-38,142, expectancy -0.146R
-  G2 FAIL p(net) = 0.9406 vs alpha used 0.0500 (raw 0.05, family runs 1)
-  G3 FAIL net $-63,860 at 2 ticks slippage, fees x1.5
-  G4 FAIL base net $-38,142 <= 0
-  G5 FAIL exp net/attempt $-83 (null p95 $-114); pass 3.4% (null p95 1.0%)
-  G6 N/A  n/a: no parameter grid
+G0 PASS 1303 trades (need >= 100)
+G1 FAIL net $-38,142, expectancy -0.146R
+G2 FAIL p(net) = 0.7723 vs alpha used 0.0100 (raw 0.05, family runs 5)
+G3 FAIL net $-63,860 at 2 ticks slippage, fees x1.5
+G4 FAIL base net $-38,142 <= 0
+G5 FAIL exp net/attempt $-83 (null p95 $-67); pass 3.4% (null p95 10.2%)
+G6 N/A  n/a: no parameter grid          verdict FAIL, runtime 65 s
 ```
+es / MES, 1,157 trades, null realised 91%:
 ```
-dummy-2.0.0 | es/MES | 10 micros | trades 1157 | verdict FAIL
-  G0 PASS 1157 trades (need >= 100)
-  G1 FAIL net $-37,528, expectancy -0.065R
-  G2 FAIL p(net) = 0.2376 vs alpha used 0.0250 (raw 0.05, family runs 2)
-  G3 FAIL net $-67,673 at 2 ticks slippage, fees x1.5
-  G4 FAIL base net $-37,528 <= 0
-  G5 FAIL exp net/attempt $-61 (null p95 $-85); pass 12.4% (null p95 4.8%)
-  G6 N/A  n/a: no parameter grid
+G0 PASS 1157 trades (need >= 100)
+G1 FAIL net $-37,528, expectancy -0.065R
+G2 FAIL p(net) = 0.4554 vs alpha used 0.0083 (raw 0.05, family runs 6)
+G3 FAIL net $-67,673 at 2 ticks slippage, fees x1.5
+G4 FAIL base net $-37,528 <= 0
+G5 FAIL exp net/attempt $-61 (null p95 $+20); pass 12.4% (null p95 18.8%)
+G6 N/A  n/a: no parameter grid          verdict FAIL, runtime 66 s
 ```
+The dummy fails G2 on both markets, as expected. The es report also warns that
+alpha used (0.0083) is below the smallest p-value 100 null runs can give
+(0.0099): the dummy family has now had 6 validation runs (2 original + 4
+re-runs), so G2 cannot pass for it without more null seeds. This is the
+Bonferroni rule working as intended. Both families of reports are kept in
+journal/validation/ (original and re-runs, nothing overwritten).
 
-Null realised 100% of the strategy's trade count on both markets. The es run
-used alpha 0.025 (second family run, Bonferroni).
+## Variance diagnostic: old vs new (1 contract, validation 2019-2022)
 
-## Runtime
+Strategy (dummy seed 1) is the same in every row. "Null" is the mean of the
+null runs (v1: 10 seeds, one-off diagnostic, nq only; v2 and v3: all 100).
 
-About 59 s (nq) and 57 s (es), including the advisory run on the other
-market: well under the 20-minute budget. No optimisation needed.
+| version | market | daily std strat / null (ratio) | mean hold min strat / null | dummy pass % vs null p95 |
+|---|---|---|---|---|
+| v1 original spec | nq | 30.2 / 17.6 (0.58) | 13.9 / 8.7 | 3.4 vs 1.0 (ABOVE) |
+| v1 original spec | es | n/m | n/m | 12.4 vs 4.8 (ABOVE) |
+| v2 review's fix only | nq | 30.18 / 30.88 (1.02) | 13.9 / 65.8 | 3.4 vs 11.1 (below) |
+| v2 review's fix only | es | 47.31 / 51.85 (1.10) | 55.1 / 238.8 | 12.4 vs 16.6 (below) |
+| **v3 final** | nq | 30.18 / 30.68 (1.02) | 13.9 / 17.2 | 3.4 vs 10.2 (below) |
+| **v3 final** | es | 47.31 / 51.07 (1.08) | 55.1 / 68.2 | 12.4 vs 18.8 (below) |
 
-## Finding: the matched null is lower-variance than the strategy (needs a decision)
+n/m = not measured (ES old null was only reported through the gate table).
 
-The dummy beats the null's 95th percentile on Topstep pass % on both markets
-(nq 3.4% vs 1.0%, es 12.4% vs 4.8%) even though it has no edge and loses money
-(p(net) 0.94 and 0.24). G5 still fails because its expected net per attempt is
-negative, but the pass-% comparison is biased in the strategy's favour.
+- Daily std ratio is now 1.02 (nq) and 1.08 (es): inside the band, no
+  WARNING.
+- **The dummy is no longer above the null's 95th percentile on pass %** on
+  either market (3.4% vs 10.2%, 12.4% vs 18.8%), as expected.
+- v2's ratio near 1 was partly an accident: the buggy null traded thin
+  evening hours (hold 66 and 239 minutes). In v3 the null still holds
+  somewhat longer than the strategy (17 vs 14, 68 vs 55 minutes) and has more
+  cutoff exits (es 19% vs 10%) and fewer signal exits (es 34% vs 54%): signal
+  exits are capped at the strategy's own holding time but a flat signal only
+  fires on a bar after the cap, and carried slots enter later in the day. Not
+  a gate; the diagnostic shows it.
+- p-values (final): nq net 0.77, es net 0.46; nothing near significant.
 
-Cause (diagnostic, nq validation, seed 1 vs null seeds 1-10): the null samples
-its maximum holding time from the strategy's holding times, but those times
-already include the strategy's stop and target exits. The null then ALSO has
-its own stop and target, so it exits earlier.
-
-| | strategy | null (mean of 10) |
-|---|---:|---:|
-| mean holding time (min) | 13.9 | 8.7 |
-| daily P&L std ($, 1 micro) | 30.2 | 17.6 |
-| trade P&L std ($, 1 micro) | 25.9 | 15.7 |
-
-Strategy exits: stop 790, target 319, signal 178, cutoff 16.
-
-Pass % is driven by variance, so a lower-variance null makes the strategy look
-better on G5. The spec as written (sample max hold from all holding times)
-causes this. Proposed fix, not applied: sample (stop, target, max hold) as one
-triple from the same trade and set max hold to none for trades that exited by
-stop or target, so the null reaches those exits through price like the
-strategy does. Waiting for your decision before changing the null.
-
-## Tests (tests/test_validation.py)
+## Tests added or changed (tests/test_validation.py)
 
 - test_unregistered_version_is_refused
 - test_registered_parameters_and_version_must_match_the_code
@@ -107,6 +98,13 @@ strategy does. Waiting for your decision before changing the null.
 - test_bonferroni_tightens_g2_for_a_retested_family
 - test_matched_null_copies_counts_minutes_pairs_and_holds
 - test_matched_null_run_respects_one_position_and_copied_sets
+- test_null_slots_are_compared_in_session_order_not_clock_order
+- test_null_entries_follow_the_strategys_time_of_day_with_evening_bars
+- test_null_sampled_record_keeps_stop_target_and_hold_from_the_same_trade
+- test_stop_target_exits_get_no_max_hold_and_signal_exits_get_theirs
+- test_trade_stats_and_variance_diagnostic_ratio_and_warning
+- test_variance_diagnostic_is_in_the_report_and_the_journal_row
+- test_journal_header_migration_keeps_old_rows
 - test_planted_edge_passes_g1_and_g2_and_the_dummy_fails_g2
 - test_cost_stress_uses_two_tick_slippage_and_fees_times_1_5
 - test_sensitivity_values_rounding_clamping_and_duplicates
@@ -121,14 +119,21 @@ strategy does. Waiting for your decision before changing the null.
 - test_report_and_journal_row_written_append_only
 - test_advisory_other_market_is_reported_and_not_a_gate
 
+New for this change: `test_null_sampled_record_keeps_stop_target_and_hold_from_the_same_trade`,
+`test_stop_target_exits_get_no_max_hold_and_signal_exits_get_theirs`,
+`test_trade_stats_and_variance_diagnostic_ratio_and_warning`,
+`test_variance_diagnostic_is_in_the_report_and_the_journal_row`,
+`test_journal_header_migration_keeps_old_rows`,
+`test_null_slots_are_compared_in_session_order_not_clock_order`,
+`test_null_entries_follow_the_strategys_time_of_day_with_evening_bars`.
+Changed: the null-input and planted-edge/dummy tests now use the record
+format; the dummy's exact p-value vs its null is 17/41.
+
 ## Files changed
 
-- config/validation.yaml (new)
-- research/validation.py (new)
-- research/backtester.py (prepare / run_prepared split)
-- strategies/base.py (param_grid hook)
-- tests/test_validation.py (new), tests/test_backtester.py (+1 test)
-- journal/strategy_registry.csv, journal/validation_runs.csv (new, append-only)
-- journal/validation/dummy-2.0.0_nq_validation_2026-12-02.md, ..._es_... (new)
-- journal/handoff/plan.md, review.md, archive/2026-12-02_step7_brief.md
-- journal/handoff/result.md (this file)
+- research/validation.py, config/validation.yaml (variance_ratio_warn),
+  tests/test_validation.py
+- journal/validation_runs.csv (header migrated, 4 new rows),
+  journal/validation/ (4 new reports)
+- journal/handoff/: result.md, review.md, archive/ (step 7 plan, plan review,
+  result)

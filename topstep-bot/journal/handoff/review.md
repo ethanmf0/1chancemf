@@ -1,48 +1,46 @@
-# Review: Step 7 validation plan (journal/handoff/plan.md)
+# Review: Step 7 result (journal/handoff/archive/2026-12-02_step7_result.md)
 
-Reviewed 2026-12-02 by Claude (chat). Plan approved with the answers and
-three changes below. Build it. The brief is now in
-journal/handoff/archive/2026-12-02_step7_brief.md and still applies.
+Reviewed 2026-12-02 by Claude (chat). Step 7 is approved apart from the
+null finding below. The refactor regression check, the Bonferroni change
+and the deterministic tests are all as asked. Good catch on the null.
 
-## Answers
+## Decision: fix the matched null (apply your proposal)
 
-1. p-value (1 + k) / (1 + N), ties against the strategy: yes.
-2. G4 FAIL when base net <= 0: yes.
-3. Market in the report name: yes.
-4. Backtester refactor (prepare once, run many): yes, with change (a).
-5. Missed null slots carry to the next flat bar in the session, else
-   dropped, realised count reported: yes. Also put the realised/target
-   ratio in the report; warn if below 90%.
-6. Walk-forward selects by train net $: yes.
-7. Understood. With two markets the dummy has about a 10% chance that one
-   of them passes G2 by luck. If that happens, rerun that market with
-   null seeds 101-200 and report both before concluding anything.
+Agreed: sampling max hold from all holding times double-counts the stop
+and target exits, so the null is lower-variance and biases G5 pass % in
+the strategy's favour.
 
-## Changes
+Fix:
+- Sample (stop_ticks, target_ticks, exit_reason, holding_minutes) as ONE
+  record from the same strategy trade.
+- If that trade exited by stop, stop_gap or target: no max hold; the null
+  trade exits only through its stop, target, or the session cutoff.
+- If it exited by signal: max hold = that trade's holding minutes.
+- If it exited by cutoff / cutoff_lastclose: no max hold (the cutoff ends
+  it, as for the strategy).
 
-a. Refactor regression check. After splitting run_backtest into prepare +
-   run_prepared, rerun the dummy seed 1 on nq and es and confirm trades,
-   net, fees and max drawdown are identical to the journal rows
-   20261202-015553_dummy_nq_MNQ_s1 and 20261202-015559_dummy_es_MES_s1.
-   Add a test that run_backtest and prepare + run_prepared give identical
-   trades on synthetic data. Do not append these check runs to the journal.
+Add a variance diagnostic to every report and the journal row:
+- strategy vs null mean of: daily P&L std, trade P&L std, mean holding
+  minutes, and the exit-reason mix.
+- Ratio null/strategy for daily P&L std. If it is outside 0.80-1.25,
+  print a WARNING that G5 pass % may be biased and say in which direction.
+  (A WARNING only, not a gate: real strategies may legitimately differ.)
 
-b. Multiple looks. Each extra validation run of the same family makes a
-   lucky pass more likely, so tighten G2 as the family is re-tested:
-   alpha used = g2_alpha / family_validation_runs (Bonferroni), where the
-   count includes this run. Put `g2_alpha_adjust: bonferroni` in
-   config/validation.yaml (option `none` keeps 0.05). Show both the raw
-   alpha and the alpha used in the report. Test it.
+Tests:
+- the sampled record keeps stop/target/hold from the same trade
+- stop/target-exit trades get no max hold; signal-exit trades get theirs
+- the variance ratio and warning are computed and written
 
-c. Deterministic tests. The planted-edge test uses N = 40 null runs, so
-   with random seeds the dummy would pass G2 about 1 time in 20 and the
-   test would be flaky. Fix every seed in tests (bars, dummy and null) so
-   the test is deterministic, and assert the actual p-values, not only
-   pass/fail.
+## Re-run
 
-## When done
+Re-run the dummy validation on nq and es (10 micros, 2019-2022, null seeds
+1-100) after the fix. Note: these are the 3rd and 4th runs of the dummy
+family, so alpha used will be 0.0167 and 0.0125. That is expected.
 
-As in the brief: run the dummy on nq and es at 10 micros, 2019-2022,
-null seeds 100. Commit, do not push. Write journal/handoff/result.md with
-the gate tables, regression check result, test names, runtime and files
-changed.
+Report in journal/handoff/result.md: the new gate tables, the old vs new
+variance diagnostics (strategy vs null daily std, hold minutes), and
+whether the dummy's pass % is still above the null's 95th percentile.
+Expected now: daily std ratio close to 1, and the dummy no longer above
+the null p95 on pass %. If it still is, report it; do not tune.
+
+Commit, do not push.
