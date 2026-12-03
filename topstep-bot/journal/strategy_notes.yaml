@@ -1,0 +1,197 @@
+# Hand-written text for journal/strategy_results.xlsx (research/export_results.py).
+# The exporter never invents text: anything not written here shows blank,
+# and a strategy with results but no entry shows "(no notes yet)".
+#
+# strategies: one entry per strategy id (grid folder name under results/grid,
+# or mkt_intraday_mom for results/mom_grid), pre-check family (folder under
+# results/precheck) or validation family (journal/validation_runs.csv).
+# Order here = row order on the Summary tab.
+#   name, family_name, hypothesis, source, markets, stage, period,
+#   verdict (used only when no verdict is logged in validation_runs.csv or
+#   precheck_runs.csv), status, reason    -> Summary columns
+#   tab, title, description               -> the strategy's own tab (name, row 1, row 2)
+#   headers: {csv column: header}         -> overrides the default header
+#   value_labels: {column: {value: label}}
+#   net_1tick / net_2tick (pre-checks only): {column: <summary.csv column>,
+#     where: {column: value}} -> which rows/column the Summary "profitable at
+#     1 tick / 2 ticks" and best/median/worst use. Missing -> "n/a".
+
+strategies:
+  - id: dummy
+    name: dummy-2.0.0
+    family_name: dummy
+    hypothesis: None. Random entries, used as a control to prove the exam rejects a strategy with no edge.
+    source: Internal control
+    markets: ES, NQ
+    stage: Validation exam
+    period: 2019-2022
+    status: Closed (control)
+    reason: "Failed as intended: lost about $38,000 on each market at 10 micros and did not beat the random null on either."
+
+  - id: mkt_intraday_mom
+    name: mkt_intraday_mom 1.0.0
+    family_name: Market intraday momentum
+    hypothesis: The direction of the day so far continues into the last half hour before the 15:00 CT close.
+    source: Gao, Han, Li and Zhou (2018), Journal of Financial Economics
+    markets: ES, NQ
+    stage: Development grid
+    period: 2010-2018
+    verdict: Rejected in development
+    status: Not registered
+    reason: Losing before costs on most combinations. The only profitable one (NQ, variant B, T = 1) made $350, almost all in 2018, and loses at 2 ticks.
+    tab: Momentum grid
+    title: "Market intraday momentum (mkt_intraday_mom 1.0.0): development grid"
+    description: >-
+      Development period 2010-06-07 to 2018-12-31. One micro contract per trade (MES or MNQ). Decision at the
+      14:29 CT close, entry 14:30 CT, exit 15:00 CT, one stop, no target. Costs: TopstepX fees plus 1 tick
+      slippage per side; the 2-tick columns rerun the same grid at 2 ticks per side. Best-day and best-5% shares
+      are only computed for profitable combinations.
+    value_labels:
+      variant: {A: "A: prior close", B: "B: 08:30 open"}
+
+  - id: orb_tr
+    name: orb_tr 1.0.0
+    family_name: Opening range breakout
+    hypothesis: The first break of the range formed in the first minutes after the 08:30 CT open continues for the rest of the session.
+    source: Tsai et al. (2019), IEEE Access 7
+    markets: ES, NQ
+    stage: Development grid
+    period: 2010-2018
+    verdict: Rejected in development
+    status: Not registered
+    reason: ES lost before costs on all 20 combinations. NQ's only profit ($578, PF 1.01) came 97% from one day and all from shorts.
+    tab: ORB grid
+    title: "Timely opening range breakout (orb_tr 1.0.0): development grid"
+    description: >-
+      Development period 2010-06-07 to 2018-12-31. One micro contract per trade. Range = first P minutes from
+      08:30 CT; first close beyond the range enters (signals until 14:29 CT); one stop, no target, exit 15:00 CT;
+      early-close sessions skipped. Costs: TopstepX fees plus 1 tick slippage per side. 2010-2013 overlaps the
+      paper's own sample.
+
+  - id: gap_fade
+    name: gap_fade 1.0.0
+    family_name: Opening gap fade
+    hypothesis: Large gaps between the prior close and the 08:30 CT open overreact, so a gap still open at 08:39 partly reverses before 13:00.
+    source: Grant, Wolf and Yu (2005), S&P 500 futures 1987-2002
+    markets: ES, NQ
+    stage: Development grid
+    period: 2010-2018
+    verdict: Rejected in development
+    status: Killed
+    reason: Lost before costs on all 24 combinations; 60-65% of trades hit the stop. Gaps still open at 08:39 kept going instead of reversing.
+    tab: Gap fade grid
+    title: "Opening gap fade (gap_fade 1.0.0): development grid"
+    description: >-
+      Development period 2010-06-07 to 2018-12-31. One micro contract per trade. Gap = 08:30 CT open versus the
+      prior session's 15:00 close. At 08:39 CT, if the gap is at least the threshold and not yet filled, fade it
+      (gap up sells, gap down buys) at the 08:40 open. Target = F x the remaining gap, fixed stop, time exit at
+      13:00 CT. Costs: TopstepX fees plus 1 tick slippage per side.
+    headers:
+      long_trades: Long trades (gap-down fades)
+      short_trades: Short trades (gap-up fades)
+
+  - id: eu_open
+    name: eu_open pre-check (Q1, Q2)
+    family_name: European-open drift
+    hypothesis: Long E-mini across the European open (22:30 to 02:30 CT) earns most of the average return, more after a volatile Asian session.
+    source: Muravyev and Bondarenko (2022), Journal of Financial and Quantitative Analysis
+    markets: ES, NQ
+    stage: Gross pre-check
+    period: 2010-2018
+    status: Parked
+    reason: "First real gross effect (t 4 to 5.4, positive in 8 or 9 of 9 years), but too small: Q2 averages 4.1 ticks on ES and 8.4 on NQ against a bar of 10 and 13."
+    tab: European-open pre-check
+    title: "Gross pre-check: eu_open (European-open drift), 2010-2018"
+    description: >-
+      Event study, not a backtest. Long 1 micro from the 22:30 CT bar open to the 02:30 CT bar open every session
+      (Q1), or only after an Asian session with volatility above its 60-session median (Q2). Pass to build a grid:
+      Q2 mean gross at least 2x the reference round-trip cost (2 ticks per side plus fees), t at least 2, and
+      positive in at least 6 of 9 years. Summary net figures are mean net ticks per session.
+    headers:
+      n: Sessions traded
+      mean: Mean gross (ticks)
+      median: Median gross (ticks)
+      sd: SD (ticks)
+      positive_years: Positive years (of 9)
+      mean_gross: Mean gross (ticks)
+    value_labels:
+      rule: {Q1: "Q1: every session", Q2: "Q2: after a volatile Asian session"}
+    net_1tick: {column: net_2}
+    net_2tick: {column: net_4}
+
+  - id: vm_idx
+    name: vm_idx pre-check (V0, V1, V2)
+    family_name: Volatility-managed long index
+    hypothesis: Holding long all session but cutting size after volatile weeks earns a better risk-adjusted return than holding long at constant size.
+    source: Moreira and Muir (2017), Journal of Finance
+    markets: ES, NQ
+    stage: Gross and net pre-check
+    period: 2011-2018
+    status: Killed
+    reason: The daily round trip cost about as much as ES gained per session. Volatility timing cut risk but did not beat plain holding, and lost money per Topstep attempt at every size.
+    tab: Vol-managed pre-check
+    title: "Volatility-managed long index (vm_idx): gross and net pre-check, 2010-2018"
+    description: >-
+      Long 1 to 4 micros from the 17:00 CT open to the 14:59 CT close every session. V0 = constant size (plain
+      long). V1 = size scaled down when the last 21 sessions were volatile. V2 = V1, and flat when volatility is
+      above its 252-session median. Common sample from late June 2011. Base costs: 1 tick per side plus fees;
+      stress: 2 ticks per side. Topstep = expected net per Combine attempt.
+    headers:
+      mean: Mean daily net ($)
+      sd: SD daily net ($)
+      mean_gross: Mean daily gross ($)
+      positive_years: Positive years (net)
+      pos_years_net: Sum of positive years' net ($)
+    net_1tick: {column: total, where: {cost: base}}
+    net_2tick: {column: total, where: {cost: stress}}
+
+lessons:
+  - Every family so far lost before costs on ES; NQ showed at most a small gross effect that 1 tick of slippage plus fees removed.
+  - A round trip costs about $3.72 on MES and $2.22 on MNQ at 1 tick per side, so an intraday edge has to clear that on every trade.
+  - Every small positive NQ result leaned on 2018 and a few trades. Check the Net by year tab before trusting any profit.
+  - Strategies that trade almost every day pay costs about 250 times a year. Look for less frequent trades with bigger moves.
+  - Gaps still open at 08:39 CT kept going rather than reversing in 2010-2018. Results from 1987-2002 papers may no longer hold.
+  - Overnight (22:30 to 02:30 CT) shows a real but small upward drift. A statistically clear effect can still be too small to pay for costs and Topstep fees.
+  - Holding all session costs one round trip a day, about as much as ES gained per session at 2010-2018 prices (7-14% a year of position value). Long holds need a signal that beats plain holding.
+
+ideas:
+  - {id: A, idea: Market intraday momentum (A1 to A6 merged), source: "Gao et al. 2018; Baltussen et al. 2021; Rosa 2022", status: Failed, stage: Development grid,
+     notes: "Tested as mkt_intraday_mom 1.0.0. Reversed direction not tested: it would be mined from these results."}
+  - {id: B, idea: Timely opening range breakout, source: "Tsai et al. 2019, IEEE Access 7", status: Failed, stage: Development grid, notes: Tested as orb_tr 1.0.0.}
+  - {id: C, idea: Classic 5-minute opening range breakout, source: Zarattini and Aziz 2023/2024, status: Rejected, stage: Research,
+     notes: "Evidence is on US stocks in play, not index futures. Idea B's failure also counts against it."}
+  - {id: D, idea: Vendor and TradingView ORB scripts, source: "Edgeful, Tradeify, NinjaTrader blog and others", status: Rejected, stage: Research,
+     notes: "Anecdotal, no costs, marketing claims, small samples."}
+  - {id: E, idea: "Intraday ORB (Holmberg, Lönnbark and Lundström 2013)", source: Finance Research Letters, status: Unverified, stage: Research,
+     notes: Only the abstract seen. Same family as B, low priority.}
+  - {id: F, idea: Pre-announcement drift before US macro news, source: "Kurov et al. 2017; Lucca and Moench", status: Parked, stage: Research,
+     notes: "Direction depends on the surprise, unknown in advance; about 12 events a year fails G0. Needs an economic calendar."}
+  - {id: G, idea: Intraday mean reversion after overextension, source: Korajczyk and Sadka style, status: Rejected, stage: Research,
+     notes: "Stock-level effect; market-level evidence points to momentum."}
+  - {id: H, idea: Overnight gap fade, source: "Lou, Polk and Skouras 2019", status: Research only, stage: Research,
+     notes: "Direction unsettled; would need a large-gap threshold to cut trade count."}
+  - {id: I, idea: Volume and volatility regime filter, source: CME 2025 article, status: Filter only, stage: Research,
+     notes: "Descriptive; 2025 data sits in the holdout, so not used for rule design."}
+  - {id: J, idea: ES versus NQ spread, source: n/a, status: Rejected, stage: Research,
+     notes: "Topstep treats ES, NQ, MES and MNQ as one correlated product, so a spread breaks the hedging rule."}
+  - {id: K, idea: Event pre-release momentum, source: Variant of F, status: Parked, stage: Research,
+     notes: "Quiet pre-release windows, no evidence for the sign rule, most releases at 07:30 CT in thin trading."}
+  - {id: L, idea: Post-release continuation, source: "Miao; Kurov et al.; unreviewed GitHub project", status: No spec, stage: Research,
+     notes: "Futures price in news within about 5 minutes; any later continuation looks smaller than costs."}
+  - {id: M, idea: Large-gap reversal (opening gap fade), source: "Grant, Wolf and Yu 2005", status: Failed, stage: Development grid,
+     notes: "Tested as gap_fade 1.0.0. A gap-continuation version is not allowed now: it would be mined from these results."}
+  - {id: N, idea: European-open drift, source: "JFQA 2022, market return around the clock", status: Parked, stage: Research,
+     notes: "Gross move per trade looks small and it trades daily. Sample period not yet checked."}
+  - {id: O, idea: Overnight reversal before 3rd-Friday expiries, source: Working paper, status: Parked, stage: Research,
+     notes: "About 12 trades a year, too few for G0."}
+  - {id: P, idea: Pre-FOMC morning drift, source: Lucca and Moench 2015, status: Rejected, stage: Research,
+     notes: "Kurov, Wolfe and Gilbert (2021) find the drift disappeared after 2015; about 8 trades a year also fails G0 and Topstep economics."}
+  - {id: Q, idea: European-open drift (eu_open), source: "Muravyev and Bondarenko 2022, JFQA", status: Inconclusive, stage: Gross pre-check,
+     notes: "Real gross effect, too small to pass. Q2 filter is our version of the paper's claim; the paper's exact definition needs the PDF."}
+  - {id: C1, idea: Volatility-managed long index (vm_idx), source: Moreira and Muir 2017, status: Failed, stage: Gross and net pre-check,
+     notes: "Killed: timing did not beat plain holding by 0.1 Sharpe, and no size made money per Topstep attempt."}
+  - {id: C2, idea: Time-series momentum on ES alone, source: "Moskowitz, Ooi and Pedersen 2012", status: Parked, stage: Research,
+     notes: "2 to 6 trades a year, far below G0; trend following needs many markets."}
+  - {id: C3, idea: Turn of the month, source: Maberly and Waggoner 2000, status: Rejected, stage: Research, notes: Effect gone in S&P futures after 1990.}
+  - {id: X-AD, idea: "Volume spikes, volatility classifiers, unexpected-volatility correlation and others", source: Various, status: Rejected, stage: Research,
+     notes: "Gross moves of 1 to 2 ticks, far below costs; details in the strategy search notes."}

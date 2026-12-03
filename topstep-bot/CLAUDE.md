@@ -36,3 +36,5 @@ Funded Accounts via the TopstepX (ProjectX) API. Research first, live last.
 - After each task, write a short summary to journal/handoff/result.md,
   then commit. If journal/handoff/review.md exists, read it before
   starting work.
+- After any run that writes results, make sure journal/strategy_results.xlsx
+  was refreshed (python -m research.export_results).

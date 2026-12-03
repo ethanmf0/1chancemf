@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from research import backtester as bt
+from research.workbook_hook import refresh_workbook
 
 DEV_START, DEV_END = "2010-06-07", "2018-12-31"
 EARLY_YEARS, LATE_YEARS = (2010, 2013), (2014, 2018)
@@ -225,6 +226,8 @@ def main(argv=None) -> int:
     ap.add_argument("--strategy", required=True)
     ap.add_argument("--start", default=DEV_START)
     ap.add_argument("--end", default=DEV_END)
+    ap.add_argument("--no-export", action="store_true",
+                    help="do not refresh journal/strategy_results.xlsx")
     a = ap.parse_args(argv)
     check_dates(a.start, a.end)
     cls = strategy_class(a.strategy)
@@ -248,6 +251,8 @@ def main(argv=None) -> int:
     (out / "summary.txt").write_text(txt, encoding="utf-8")
     print(txt)
     print(f"files: {out}")
+    if not a.no_export:
+        refresh_workbook()
     return 0
 
 

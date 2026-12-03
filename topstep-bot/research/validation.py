@@ -60,6 +60,7 @@ sys.path.insert(0, str(ROOT))
 from research import backtester as bt  # noqa: E402
 from research import topstep_sim as ts  # noqa: E402
 from research.delay import DelayedSignals  # noqa: E402
+from research.workbook_hook import refresh_workbook  # noqa: E402
 from strategies.base import Signal, Strategy  # noqa: E402
 
 VERSION = "1.1.0"
@@ -1136,7 +1137,11 @@ def main(argv=None) -> int:
     r.add_argument("--markets", required=True, help="e.g. nq,es")
     r.add_argument("--sens", action="append", default=[], help="name:type:min:max")
     r.add_argument("--grid", help="JSON {param: [values]} (default: strategy.param_grid())")
+    r.add_argument("--no-export", action="store_true",
+                   help="do not refresh journal/strategy_results.xlsx")
     v = sub.add_parser("run")
+    v.add_argument("--no-export", action="store_true",
+                   help="do not refresh journal/strategy_results.xlsx")
     v.add_argument("--id", required=True)
     v.add_argument("--market", required=True, choices=MARKETS)
     v.add_argument("--contracts", type=int)
@@ -1158,6 +1163,8 @@ def main(argv=None) -> int:
         sid = register(strat, a.strategy, a.hypothesis, a.markets.split(","),
                        sens, json.loads(a.grid) if a.grid else None)
         print(f"registered {sid}")
+        if not a.no_export:
+            refresh_workbook()
         return 0
 
     cfg = load_vconfig()
@@ -1172,6 +1179,8 @@ def main(argv=None) -> int:
         path = write_outputs(R, cfg)
         print(f"report: {path}")
     print(f"runtime {R['runtime_s']:.0f}s")
+    if not a.no_write and not a.no_export:
+        refresh_workbook()
     return 0
 
 

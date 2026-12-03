@@ -43,6 +43,7 @@ import numpy as np
 import pandas as pd
 
 from research import backtester as bt
+from research.workbook_hook import refresh_workbook
 
 DEV_START, DEV_END = "2010-06-07", "2018-12-31"
 TICK = 0.25
@@ -301,11 +302,15 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--start", default=DEV_START)
     ap.add_argument("--end", default=DEV_END)
+    ap.add_argument("--no-export", action="store_true",
+                    help="do not refresh journal/strategy_results.xlsx")
     a = ap.parse_args(argv)
     check_dates(a.start, a.end)
     r = run(a.start, a.end)
     print(r["report"])
     print(f"files: {r['out']}")
+    if not a.no_export:
+        refresh_workbook()
     return 0
 
 
