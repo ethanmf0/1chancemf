@@ -1,40 +1,48 @@
-# Brief: research/export_results.py - keep journal/strategy_results.xlsx up to date automatically
+# Brief: validation round 2 (trial ledger, deflated Sharpe, PBO, shuffled data, price noise)
 
-From: Build chat, 2026-12-03. Owner (Ethan) wants the results workbook updated after every run, not only when the Build chat rebuilds it.
-Usual round: /clear first; plan to journal/handoff/plan.md and wait for approval, build, test, write journal/handoff/result.md, commit.
+From: Build chat, 2026-12-03. Usual round: /clear first; plan to journal/handoff/plan.md and wait for approval, build, test, write journal/handoff/result.md, commit.
 
-## Starting point
-journal/handoff/build_xlsx_reference.py is the script the Build chat has used to build the current journal/strategy_results.xlsx (open the workbook to see the target look). It is hard-coded: fixed run folders, one hand-written tab per strategy, summary text typed in. Turn it into a maintained, generic exporter in the repo. After this round, delete the reference file (git rm) in the same commit.
+## Why now
+The next research track (setup/trigger/exit components, then an automatic search over ~2,744 combinations with walk-forward procedures P1/P1b) will try thousands of variants. With that many tries, the best one looks good by luck. These tools measure and penalise that before anything reaches the exam. Only dummy-2.0.0 has been examined so far, so the exam can still be changed without moving goalposts.
 
-## What to build: research/export_results.py
-`python -m research.export_results` rebuilds journal/strategy_results.xlsx from the files already on disk. It never runs backtests and never reads market data.
-- Sources, discovered automatically (no hard-coded run ids):
-  - Development grids: every results/grid/<strategy>/<run_id>/ (grid.csv, yearly.csv) and results/mom_grid/<run_id>/ (legacy location). Use the LATEST run per strategy (by run id); list older runs on a "Run history" tab.
-  - Pre-checks: every results/precheck/<family>/<run_id>/ (summary.csv, yearly.csv where present) plus journal/precheck_runs.csv.
-  - Validation: journal/validation_runs.csv (all rows, every look).
-  - Registry: journal/strategy_registry.csv.
-- Tabs:
-  - Summary: one row per strategy or pre-check family, computed from the data with formulas where possible (combinations, profitable at 1 tick, profitable at 2 ticks, best/median/worst net, best PF, latest verdict).
-  - One tab per grid strategy, generic: show every column grid.csv has, with readable headers from a mapping (unknown columns get their raw name), plus the formula columns the reference uses (net per trade, net / max drawdown, costs = gross - net when gross exists, Result).
-  - One tab per pre-check family, generic over its summary.csv columns.
-  - Net by year (grids), Validation exam, Run history, Definitions.
-- Text that a person writes (hypothesis, source, main reason, lessons, idea pipeline) comes from a new hand-edited file journal/strategy_notes.yaml (one entry per strategy/family id, plus a lessons list and an idea-pipeline list). Seed it from the text in build_xlsx_reference.py and from the current workbook. A strategy with results but no notes entry still appears, with blank text cells and a "(no notes yet)" marker. The exporter never invents text.
-- Same style as the reference: Arial 10, navy headers, banded rows, frozen headers, filters, number formats, conditional colours, source line in row 3 of each tab (no cell comments: VS Code's Office Viewer could not read them).
-- Writes to a temp file then replaces the workbook. If the workbook is open in Excel (file locked), print a clear message and exit non-zero without crashing anything else.
+## 1. Trial ledger: journal/trials.csv (new)
+One row per tested variant, from every research script: trial_id, run_utc, script, family, variant label/params, market, period start/end, n_days, n_trades, daily net Sharpe (annualised, sqrt(252), zero-trade days count as 0), skew and kurtosis of daily net, code_commit.
+- Append from run_grid.py, every precheck_*.py and validation.py (validation rows flagged as exam looks).
+- Backfill from what is on disk (results/ grid, mom_grid and precheck folders, backtest_runs.csv, precheck_runs.csv). Where a daily series is not on disk, record what is known and leave Sharpe blank; say how many were backfilled fully vs partly.
+- Daily net P&L per trial saved to results/trials/<trial_id>.parquet (needed for PBO and correlation-based effective N). New runs always save it.
 
-## Keeping it constantly updated
-1. Call the exporter at the end of research/run_grid.py, every research/precheck_*.py, and research/validation.py (after their own outputs are written). A failure in the exporter prints a warning and does NOT fail the run. Add a --no-export flag to each for tests.
-2. Add a line to CLAUDE.md under the handoff rules: "After any run that writes results, make sure journal/strategy_results.xlsx was refreshed (python -m research.export_results)."
-3. openpyxl: add to requirements.txt and install in .venv (pip install openpyxl). Formulas are written as formulas; Excel calculates them when the file opens (no LibreOffice needed). Say if cached values are needed for any viewer.
+## 2. Deflated Sharpe ratio (Bailey and Lopez de Prado 2014)
+research/overfit.py: deflated_sharpe(sr, n_days, skew, kurt, n_trials, var_trial_sr) -> probability. Expected max Sharpe of N independent trials from the standard formula.
+- Effective number of trials: from the ledger's daily series, cluster trials by return correlation (e.g. hierarchical clustering, cut at a threshold set in config) and count clusters; report raw N and effective N. Trials without a daily series count as their own cluster (conservative).
+- Which trials count for an exam: all trials of the strategy's family plus any trial listed as its ancestor (config option to count ALL trials instead). Say what you recommend.
+- New gate G10: deflated Sharpe probability >= 0.95 on the validation period (threshold in config).
 
-## Tests (tests/test_export_results.py, temp folders, synthetic CSVs)
-- Discovers a new grid strategy folder and a new pre-check family without code changes; latest run chosen; older run on Run history.
-- Unknown grid columns still exported with raw names.
-- Summary formulas reference the right ranges (check formula text and, by recomputing in Python, the values).
-- Strategy without a notes entry shows "(no notes yet)".
-- Locked or unwritable target: clean error, exit code non-zero, no partial file left.
-- run_grid / precheck scripts call the exporter, and an exporter exception does not fail the run (mock it).
-- All existing tests still pass.
+## 3. Probability of backtest overfitting (Bailey, Borwein, Lopez de Prado, Zhu 2017), CSCV
+pbo(matrix T x N of daily net returns, S=16 blocks) -> PBO, plus the logit distribution and the performance-degradation slope. Used:
+- in development, by run_grid and later the search engine, on the dev daily series of all combos of a grid (report only, written to the grid output and the workbook);
+- in the exam: new gate G11 for strategies that came out of a grid or search: PBO <= 0.20 computed on the DEV grid that produced them (N/A for single-rule strategies). Threshold in config.
 
-## Then
-Run it once on the real results and check the produced workbook matches the current one in content (same strategies, same numbers). List any differences in result.md.
+## 4. Shuffled-data test (gate G12)
+Build synthetic sessions by shuffling the 1-minute log returns WITHIN each session (keeps each day's open, distribution and volatility; destroys timing), rebuilding OHLC consistently (high/low at least the open/close of each bar). Run the strategy on 20 shuffled copies of the validation period (seeds from config). Pass: real net > 95th percentile of the shuffled nets. Purpose: an edge that also appears on shuffled data is not about timing (or the code leaks). Keep it in research/; do not change the backtester's fill logic.
+
+## 5. +-1 tick price noise test (gate G13)
+Add independent uniform noise of -1, 0 or +1 tick to every bar's O, H, L, C (then re-impose H >= max(O,C), L <= min(O,C)), for both what the strategy sees and the fills. 20 seeds. Pass: median net over seeds > 0 AND >= 50% of the real net. Purpose: a result that depends on exact price levels is fragile.
+
+## Config, records, report
+- Thresholds and seeds in config/validation.yaml (comments say what each gate means). Validator 1.2.0.
+- validation_runs.csv: new columns appended at the end (G10-G13 plus key numbers), old rows unchanged.
+- Report sections for G10-G13; export_results picks the new columns up (check the Validation exam tab).
+- Runtime: shuffle + noise add 40 backtests per exam; say the expected time and make seed counts configurable.
+
+## Tests
+- Deflated Sharpe against a hand-worked example (and the paper's numerical example if you can reproduce it); more trials lower the probability; effective N from a constructed correlation matrix (identical series count once).
+- PBO: a matrix where one column truly dominates gives PBO near 0; pure-noise columns give PBO near 0.5.
+- Shuffle: per-session open, close... per-session return multiset preserved, timing changed; OHLC valid; a planted time-of-day edge disappears on shuffled data.
+- Noise: values move by at most 1 tick, OHLC valid; seeds reproducible.
+- Ledger: rows from each script; backfill count; daily series saved.
+- Gates: each of G10-G13 failing alone fails the verdict; N/A handling for G11.
+- Real-data check: one --no-write exam of dummy-2.0.0 on nq; paste the new sections and runtime.
+- All existing tests pass.
+
+## Not now
+Effective-N methods beyond clustering, combinatorial purged CV for the search engine (round with item 4 of the backlog), live decay alarm.
