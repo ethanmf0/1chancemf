@@ -61,3 +61,13 @@ Files: results/precheck/vm_idx/<run_id>/summary.csv, yearly.csv, sessions.csv (p
 - Long-only: much of any result is market beta; V0 is there to separate timing from beta.
 - Daily round trip cost is large in 2010-2014 (ES ~1,150-2,000); smaller later.
 - Evidence is monthly stock factors; daily ES may differ.
+
+---
+
+# Plan review (Build chat, 2026-12-03): APPROVED, build it
+
+Good plan, and you are right: my brief was wrong. G5 uses the block bootstrap, not rolling starts.
+Decision: keep the VERDICT on rolling starts as planned. Real history in order matters here: vol timing is judged on whether it cuts exposure before real drawdowns (2011, 2015-16, 2018), and a 5-day block bootstrap breaks that clustering. Write the bootstrap numbers (G5 method) to topstep.csv beside them, as you proposed, and show both in result.md.
+
+Everything else approved as written: reuse bt.prepare cutoffs (early close minus buffer), constant adj_offset assertion, k = 1 / mean(1/sigma), floor(x + 0.5) rounding, contracts=1 with exposure inside the $ series, min_intraday from the low with costs up front, zero-exposure days as idle days.
+In result.md: summary table per market x variant x cap (Sharpe base/stress, mean and SD daily net $, sessions held, rolling and bootstrap exp net per attempt and pass %), the yearly table for each market's best V2 cell, cost drag by year, k per market, common-sample start date, the verdict with its deciding numbers, and the test count.
