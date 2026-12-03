@@ -3,8 +3,8 @@
 ## Build order (Build chat, 2026-12-03). One handoff round at a time.
 1. DONE 2026-12-03: results workbook exporter (research/export_results.py).
 2. DONE 2026-12-03: validation round 2: trial ledger, deflated Sharpe, probability of backtest overfitting (PBO, CSCV), shuffled-data test, +-1 tick price noise test.
-3. NEXT: Component framework (setups / triggers / exits as combinable classes) + stage-1 setup scan (2010-06-07..2015-12-31 only).
-4. Search engine + walk-forward tester for procedures P1 / P1b (specs: claude/adaptive-procedure-and-menu-versions.md in the claude.ai Project). 2016-2018 SEALED in code until a freeze flag is set; one backtest per combo, sliced per year/window.
+3. DONE 2026-12-03: Component framework (setups / triggers / exits as combinable classes) + stage-1 setup scan (2010-06-07..2015-12-31 only).
+4. NEXT: Search engine + walk-forward tester for procedures P1 / P1b (specs: claude/adaptive-procedure-and-menu-versions.md in the claude.ai Project). 2016-2018 SEALED in code until a freeze flag is set; one backtest per combo, sliced per year/window.
 5. Multi-account skeleton (below).
 Then: live decay alarm, more markets (micro gold/crude, RTY, YM), live warm-up, real TopstepX client.
 

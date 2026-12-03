@@ -153,6 +153,7 @@ lessons:
   - Gaps still open at 08:39 CT kept going rather than reversing in 2010-2018. Results from 1987-2002 papers may no longer hold.
   - Overnight (22:30 to 02:30 CT) shows a real but small upward drift. A statistically clear effect can still be too small to pay for costs and Topstep fees.
   - Holding all session costs one round trip a day, about as much as ES gained per session at 2010-2018 prices (7-14% a year of position value). Long holds need a signal that beats plain holding.
+  - "Stage 1 (2010-2015): no context setup (trend, prior-day levels, overnight range, VWAP, volume) predicts direction on ES or NQ. Context predicts how much price moves, not which way: wide overnight ranges and high volatility mean bigger moves, NR7 days mean smaller moves (not breakouts)."
 
 ideas:
   - {id: A, idea: Market intraday momentum (A1 to A6 merged), source: "Gao et al. 2018; Baltussen et al. 2021; Rosa 2022", status: Failed, stage: Development grid,
