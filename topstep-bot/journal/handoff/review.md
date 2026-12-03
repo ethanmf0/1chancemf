@@ -1,73 +1,40 @@
-# Brief: vm_idx gross pre-check (volatility-managed long index, session-long holds)
+# Brief: research/export_results.py - keep journal/strategy_results.xlsx up to date automatically
 
-From: Build chat, 2026-12-03. Spec from the Strategy Research chat (candidate C1), checked and corrected here.
-Usual round: /clear first; plan to journal/handoff/plan.md and wait for approval, build, test, run, write journal/handoff/result.md, commit.
+From: Build chat, 2026-12-03. Owner (Ethan) wants the results workbook updated after every run, not only when the Build chat rebuilds it.
+Usual round: /clear first; plan to journal/handoff/plan.md and wait for approval, build, test, write journal/handoff/result.md, commit.
 
-## Context
-- Owner decision 2026-12-03: positions may be held for a whole CME session, entry from 17:00 CT, flat by 15:00 CT (Topstep only requires flat by 15:10 CT; trading reopens 17:00). Never across the 15:00-17:00 break.
-- Why: every intraday idea so far (minutes to hours) had 1-4 ticks gross per trade, about the size of costs. Over a whole session ES moves far more.
-- Idea C1: Moreira and Muir (Journal of Finance 2017), volatility-managed portfolios: scale exposure down when recent volatility is high. Their evidence is monthly US stock factors, not ES daily, so this is a fresh test.
-- This is a gross/net EVENT STUDY like research/precheck_eu_open.py, not a Strategy or grid. Reuse that script's structure (date guard, never open *_holdout, excluded sessions skipped, outputs, journal/precheck_runs.csv rows).
+## Starting point
+journal/handoff/build_xlsx_reference.py is the script the Build chat has used to build the current journal/strategy_results.xlsx (open the workbook to see the target look). It is hard-coded: fixed run folders, one hand-written tab per strategy, summary text typed in. Turn it into a maintained, generic exporter in the repo. After this round, delete the reference file (git rm) in the same commit.
 
-## Data and timing (dev only: session dates 2010-06-07 to 2018-12-31)
-- Session D runs 17:00 CT (calendar day D-1) to the session cutoff (15:00 CT, or the early-close cutoff).
-- Entry: open of the first bar at or after 17:00 CT and before 17:05 CT. Exit: close of the last bar that opens before the cutoff (14:59 on normal days). No such entry bar: skip and count.
-- Skip a session only if a run of missing minutes inside it is longer than 15 (quiet minutes have no bar; do NOT use a total-missing-bars rule). Do NOT skip roll sessions: a roll takes effect at the session open, so within a session adjusted = raw.
-- Excluded sessions (holidays) skipped. Early-close sessions: held to their cutoff.
-- Prices: within-session adjusted (= raw). P&L in $ uses the ACTUAL price of that day (cost drag depends on the price level).
+## What to build: research/export_results.py
+`python -m research.export_results` rebuilds journal/strategy_results.xlsx from the files already on disk. It never runs backtests and never reads market data.
+- Sources, discovered automatically (no hard-coded run ids):
+  - Development grids: every results/grid/<strategy>/<run_id>/ (grid.csv, yearly.csv) and results/mom_grid/<run_id>/ (legacy location). Use the LATEST run per strategy (by run id); list older runs on a "Run history" tab.
+  - Pre-checks: every results/precheck/<family>/<run_id>/ (summary.csv, yearly.csv where present) plus journal/precheck_runs.csv.
+  - Validation: journal/validation_runs.csv (all rows, every look).
+  - Registry: journal/strategy_registry.csv.
+- Tabs:
+  - Summary: one row per strategy or pre-check family, computed from the data with formulas where possible (combinations, profitable at 1 tick, profitable at 2 ticks, best/median/worst net, best PF, latest verdict).
+  - One tab per grid strategy, generic: show every column grid.csv has, with readable headers from a mapping (unknown columns get their raw name), plus the formula columns the reference uses (net per trade, net / max drawdown, costs = gross - net when gross exists, Result).
+  - One tab per pre-check family, generic over its summary.csv columns.
+  - Net by year (grids), Validation exam, Run history, Definitions.
+- Text that a person writes (hypothesis, source, main reason, lessons, idea pipeline) comes from a new hand-edited file journal/strategy_notes.yaml (one entry per strategy/family id, plus a lessons list and an idea-pipeline list). Seed it from the text in build_xlsx_reference.py and from the current workbook. A strategy with results but no notes entry still appears, with blank text cells and a "(no notes yet)" marker. The exporter never invents text.
+- Same style as the reference: Arial 10, navy headers, banded rows, frozen headers, filters, number formats, conditional colours, source line in row 3 of each tab (no cell comments: VS Code's Office Viewer could not read them).
+- Writes to a temp file then replaces the workbook. If the workbook is open in Excel (file locked), print a clear message and exit non-zero without crashing anything else.
 
-## Volatility (known before entry)
-- RV_k = sum of squared 1-min log returns between consecutive bars inside session k.
-- sigma_D = sqrt(mean RV_k over the last 21 valid sessions D-21..D-1). Needs 21 valid prior sessions.
-- HIGH_D = 1 if sigma_D > median of sigma over the previous 252 sessions with a sigma value (strict). Needs 252 priors.
-- COMMON SAMPLE: V0, V1 and V2 are all evaluated ONLY on sessions where HIGH_D is defined (about mid-2011 onward), so the comparison is fair. Report the sample start date.
+## Keeping it constantly updated
+1. Call the exporter at the end of research/run_grid.py, every research/precheck_*.py, and research/validation.py (after their own outputs are written). A failure in the exporter prints a warning and does NOT fail the run. Add a --no-export flag to each for tests.
+2. Add a line to CLAUDE.md under the handoff rules: "After any run that writes results, make sure journal/strategy_results.xlsx was refreshed (python -m research.export_results)."
+3. openpyxl: add to requirements.txt and install in .venv (pip install openpyxl). Formulas are written as formulas; Excel calculates them when the file opens (no LibreOffice needed). Say if cached values are needed for any viewer.
 
-## Variants (per market: ES sized in MES, NQ sized in MNQ)
-- V0: 1 contract every session.
-- V1: exposure = max(0, round(k / sigma_D)), with k calibrated once on the common dev sample so that the mean of k / sigma_D (unrounded, uncapped) = 1.0, then frozen. Report k.
-- V2: as V1, but 0 when HIGH_D = 1.
-- Caps C in {1, 2, 4}: exposure = min(C, exposure). V0 at cap C = C contracts every session (constant), so V0 is the plain long baseline at the same maximum size.
-- 18 cells (3 variants x 3 caps x 2 markets). These are dev variations, NOT validation looks. Log them in journal/precheck_runs.csv under family vm_idx.
-
-## Costs (per held session, one round trip per contract)
-- Base: 1 tick/side + $1.22 fee per round trip: MES $3.72, MNQ $2.22 per contract.
-- Stress: 2 ticks/side: MES $6.22, MNQ $3.22.
-- Take tick values and fees from config/contracts.yaml, not hard-coded.
-- One trade per held session whatever the size.
-
-## Outputs per cell, base and stress
-sessions held; annualised Sharpe of daily net $ (sqrt(252), zero-exposure days count as $0); mean and SD of daily net $; net $ by year 2010-2018 and the year rule (net without the best year > 0, best year <= 50% of positive years' net); cost drag %/yr by year (annual cost $ / average notional, notional = exposure x price x multiplier); average ES and NQ price per year.
-Topstep: run each cell's daily net $ series through research/topstep_sim.py with rolling starts (same settings as the validation exam's G5): expected net per attempt and Combine pass rate. Use the existing simulator API; say in the plan which function you call and how the daily series is passed.
-Files: results/precheck/vm_idx/<run_id>/summary.csv, yearly.csv, sessions.csv (per session: sigma_D, HIGH_D, exposures, gross and net $ per variant and cap), topstep.csv, report.txt.
-
-## Verdict (fixed before running, base costs, per market)
-- PASS to build: on ES or NQ, at the same cap: V1 Sharpe >= V0 Sharpe + 0.1, AND V2 Sharpe >= V1 Sharpe + 0.1, AND V2 expected net per attempt > V0's AND > 0, AND V2 passes the year rule.
-- KILL: (V1 < V0 + 0.1 or V2 < V1 + 0.1) at every cap on both markets, OR V2 expected net per attempt <= 0 at every cap on both markets.
-- Otherwise INCONCLUSIVE. No new variations.
-- The script prints the verdict with the numbers that decided it.
-
-## Tests (synthetic, hand-checkable)
-- Entry/exit bars: 17:00 entry (and the later-bar rule up to 17:05), 14:59 exit, early-close exit at the cutoff, Sunday 17:00 for Monday's session.
-- Missing-minute run > 15 skips; quiet minutes do not.
-- RV_k and sigma_D by hand; sigma_D uses only sessions before D (changing session D or later leaves it unchanged); HIGH_D strict and needs 252 priors.
-- Common sample: all variants use the same sessions.
-- k calibration gives mean k / sigma = 1.0; caps and rounding; exposure 0 has no cost.
-- Costs from config; base and stress; cost drag formula.
-- Year rule and verdict: a PASS, KILL and INCONCLUSIVE case.
-- Date guard and no holdout file opened.
+## Tests (tests/test_export_results.py, temp folders, synthetic CSVs)
+- Discovers a new grid strategy folder and a new pre-check family without code changes; latest run chosen; older run on Run history.
+- Unknown grid columns still exported with raw names.
+- Summary formulas reference the right ranges (check formula text and, by recomputing in Python, the values).
+- Strategy without a notes entry shows "(no notes yet)".
+- Locked or unwritable target: clean error, exit code non-zero, no partial file left.
+- run_grid / precheck scripts call the exporter, and an exporter exception does not fail the run (mock it).
 - All existing tests still pass.
 
-## Known limits (write in result.md)
-- Long-only: much of any result is market beta; V0 is there to separate timing from beta.
-- Daily round trip cost is large in 2010-2014 (ES ~1,150-2,000); smaller later.
-- Evidence is monthly stock factors; daily ES may differ.
-
----
-
-# Plan review (Build chat, 2026-12-03): APPROVED, build it
-
-Good plan, and you are right: my brief was wrong. G5 uses the block bootstrap, not rolling starts.
-Decision: keep the VERDICT on rolling starts as planned. Real history in order matters here: vol timing is judged on whether it cuts exposure before real drawdowns (2011, 2015-16, 2018), and a 5-day block bootstrap breaks that clustering. Write the bootstrap numbers (G5 method) to topstep.csv beside them, as you proposed, and show both in result.md.
-
-Everything else approved as written: reuse bt.prepare cutoffs (early close minus buffer), constant adj_offset assertion, k = 1 / mean(1/sigma), floor(x + 0.5) rounding, contracts=1 with exposure inside the $ series, min_intraday from the low with costs up front, zero-exposure days as idle days.
-In result.md: summary table per market x variant x cap (Sharpe base/stress, mean and SD daily net $, sessions held, rolling and bootstrap exp net per attempt and pass %), the yearly table for each market's best V2 cell, cost drag by year, k per market, common-sample start date, the verdict with its deciding numbers, and the test count.
+## Then
+Run it once on the real results and check the produced workbook matches the current one in content (same strategies, same numbers). List any differences in result.md.
