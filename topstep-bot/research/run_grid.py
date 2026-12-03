@@ -22,10 +22,14 @@ import math
 import time
 from datetime import datetime, timezone
 
+import numpy as np
 import pandas as pd
 
 from research import backtester as bt
+from research import overfit, trials
 from research.workbook_hook import refresh_workbook
+
+PBO_BLOCKS = 16
 
 DEV_START, DEV_END = "2010-06-07", "2018-12-31"
 EARLY_YEARS, LATE_YEARS = (2010, 2013), (2014, 2018)
@@ -105,9 +109,12 @@ def tag(params: dict) -> str:
 
 
 def run_market(name: str, market: str, start: str, end: str, run_stamp: str,
-               grid: dict | None = None, journal=bt.append_journal, log=print):
+               grid: dict | None = None, journal=bt.append_journal, log=print,
+               ledger: trials.Ledger | None = None, dailies: dict | None = None):
     """All grid points on one market. Returns (rows, yearly rows, trades by
-    combination)."""
+    combination). With `ledger`, each combination (at 1 tick) is appended as a
+    trial with its daily net series; `dailies` (if given) collects the 1-tick
+    daily frames by combination key."""
     cls = strategy_class(name)
     grid = grid or cls.param_grid()
     cfg1 = bt.default_engine_config()
@@ -167,6 +174,14 @@ def run_market(name: str, market: str, start: str, end: str, run_stamp: str,
             yrs.append({"market": market, **point, "year": int(rr.year),
                         "trades": int(rr.trades), "net": float(rr.net)})
         keep[(market,) + tuple(point.values())] = r1.trades
+        if dailies is not None:
+            dailies[(market,) + tuple(point.values())] = r1.daily
+        if ledger is not None:
+            ledger.record(trial_id=f"{run_stamp}_{name}_{market}_{tag(point)}",
+                          script="research/run_grid.py", family=name, variant=tag(point),
+                          params=point, market=market, daily=r1.daily,
+                          n_trades=s["trades"], net=s["net_profit"],
+                          code_commit=commit + ("-dirty" if dirty else ""))
         log(f"{market} {tag(point)}: {s['trades']} trades, net "
             f"${s['net_profit']:.0f}, 2-tick ${r2.summary['net_profit']:.0f}")
     return rows, yrs, keep
@@ -221,6 +236,39 @@ def summary_text(grid: pd.DataFrame, yr: pd.DataFrame, keep: dict,
     return "\n".join(L)
 
 
+def grid_pbo(dailies: dict, blocks: int = PBO_BLOCKS) -> list:
+    """PBO (CSCV) per market over all combinations' daily net series (report
+    only). One row per market."""
+    out = []
+    for m in sorted({k[0] for k in dailies}):
+        frames = [d for k, d in dailies.items() if k[0] == m]
+        row = {"market": m, "n_combos": len(frames), "n_days": len(frames[0]) if frames else 0,
+               "blocks": blocks, "pbo": None, "slope": None, "intercept": None,
+               "logit_median": None, "note": ""}
+        try:
+            M = np.column_stack([d["net_pnl"].to_numpy(float) for d in frames])
+            r = overfit.pbo(M, blocks)
+            row.update(pbo=r["pbo"], slope=r["slope"], intercept=r["intercept"],
+                       logit_median=r["logit_median"])
+        except ValueError as e:
+            row["note"] = str(e)
+        out.append(row)
+    return out
+
+
+def pbo_text(rows: list) -> str:
+    L = ["\n== probability of backtest overfitting (CSCV, report only; exam gate G11 uses "
+         "the registered grid)"]
+    for r in rows:
+        if r["pbo"] is None:
+            L.append(f"{r['market']}: n/a ({r['note']})")
+        else:
+            L.append(f"{r['market']}: PBO {r['pbo']:.3f} over {r['n_combos']} combinations x "
+                     f"{r['n_days']} sessions, {r['blocks']} blocks; median logit "
+                     f"{r['logit_median']:+.2f}; degradation slope {r['slope']:+.3f}")
+    return "\n".join(L)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--strategy", required=True)
@@ -237,9 +285,11 @@ def main(argv=None) -> int:
     stamp = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}"
     out = bt.ROOT / "results" / "grid" / cls.name / stamp
     out.mkdir(parents=True, exist_ok=True)
-    rows, yrs, keep = [], [], {}
+    rows, yrs, keep, dailies = [], [], {}, {}
+    ledger = trials.Ledger.at(bt.ROOT)
     for m in MARKETS:
-        r, y, k = run_market(a.strategy, m, a.start, a.end, stamp, grid)
+        r, y, k = run_market(a.strategy, m, a.start, a.end, stamp, grid,
+                             ledger=ledger, dailies=dailies)
         rows += r
         yrs += y
         keep.update(k)
@@ -247,7 +297,9 @@ def main(argv=None) -> int:
     grid_df = fill_day_counters(grid_df)
     grid_df.to_csv(out / "grid.csv", index=False)
     yr.to_csv(out / "yearly.csv", index=False)
-    txt = summary_text(grid_df, yr, keep, list(grid))
+    pb = grid_pbo(dailies)
+    pd.DataFrame(pb).to_csv(out / "pbo.csv", index=False)
+    txt = summary_text(grid_df, yr, keep, list(grid)) + pbo_text(pb)
     (out / "summary.txt").write_text(txt, encoding="utf-8")
     print(txt)
     print(f"files: {out}")

@@ -131,6 +131,13 @@ VAL_COLS = [
     ("ts_pass_pct", "Topstep Combine pass rate (%)", "0.0"),
     ("null_ts_exp_net_p95", "Null 95th pct: net per attempt ($)", MONEY2),
     ("null_ts_pass_p95", "Null 95th pct: pass rate (%)", "0.0"),
+    # validator 1.2.0
+    ("dsr_prob", "Deflated Sharpe prob. (G10)", "0.000"),
+    ("trials_raw", "Trials counted (raw)", INT), ("trials_eff", "Trials counted (effective)", INT),
+    ("dsr_prob_all", "Deflated Sharpe prob., all trials", "0.000"),
+    ("pbo", "PBO, dev grid (G11)", "0.000"), ("shuffle_mode", "Shuffle mode (G12)", None),
+    ("shuffle_net_p95", "Shuffled net p95 ($)", None),
+    ("noise_net_median", "Noise: median net ($) (G13)", MONEY2),
     ("validator_version", "Validator", None), ("code_commit", "Code commit", None),
     ("report", "Report file", None),
 ]
@@ -346,6 +353,7 @@ class Block:
     net: tuple | None = None  # (column, where dict) at 1 tick
     net2: tuple | None = None
     pf: str | None = None
+    pbo_rng: str | None = None  # absolute range of the grid's PBO cells (pbo.csv)
 
 
 def grid_tab(wb, root, run: Run, note: dict) -> Block:
@@ -418,7 +426,25 @@ def grid_tab(wb, root, run: Run, note: dict) -> Block:
     ws.freeze_panes = ws.cell(HR + 1, 3)
     if rows:
         ws.auto_filter.ref = f"A{HR}:{L(len(spec))}{last}"
-    return Block(ws.title, HR + 1, max(last, HR + 1), letter,
+    pbo_rng = None
+    prows = read_csv(run.path / "pbo.csv")
+    if prows:
+        p0 = last + 3
+        ws.cell(p0 - 1, 1, "Probability of backtest overfitting (CSCV over every combination's "
+                           "daily net; report only, pbo.csv)").font = f_sect
+        pcols = list(prows[0].keys())
+        phead = {"market": "Market", "n_combos": "Combinations", "n_days": "Sessions",
+                 "blocks": "Blocks", "pbo": "PBO", "slope": "Degradation slope",
+                 "intercept": "Intercept", "logit_median": "Median logit", "note": "Note"}
+        pfmt = {"n_combos": INT, "n_days": INT, "blocks": INT, "pbo": "0.000",
+                "slope": "0.000", "intercept": "0.0000", "logit_median": "0.00"}
+        plast = table(ws, p0, [phead.get(c, c) for c in pcols],
+                      [[display(c, conv(r[c]), {}) for c in pcols] for r in prows],
+                      [pfmt.get(c) for c in pcols], center_cols=(1,))
+        if "pbo" in pcols:
+            col = L(pcols.index("pbo") + 1)
+            pbo_rng = f"{q(ws.title)}!${col}${p0 + 1}:${col}${plast}"
+    return Block(ws.title, HR + 1, max(last, HR + 1), letter, pbo_rng=pbo_rng, markets=
                  sorted({str(r.get("market", "")).upper() for r in rows if r.get("market")}),
                  net=("net", {}) if "net" in cols else None,
                  net2=("net_2tick", {}) if "net_2tick" in cols else None,
@@ -693,7 +719,8 @@ def summary_tab(ws, root, src: Sources, notes: dict, order: list, blocks: dict, 
           "numbers are formulas into the other tabs.", 17)
     sh = ["Strategy", "Family", "Hypothesis", "Source", "Markets", "Stage reached", "Period tested",
           "Combinations or runs", "Profitable at 1 tick", "Profitable at 2 ticks", "Best net ($)",
-          "Median net ($)", "Worst net ($)", "Best profit factor", "Latest verdict", "Status", "Main reason"]
+          "Median net ($)", "Worst net ($)", "Best profit factor", "Latest verdict", "Status", "Main reason",
+          "Dev PBO (worst market)"]
     reg = {r.get("family"): r for r in src.registry}
     vlast = {}
     for r in src.validation:
@@ -720,7 +747,8 @@ def summary_tab(ws, root, src: Sources, notes: dict, order: list, blocks: dict, 
         if not note and key in reg:
             hyp = f"{NO_NOTES} Registry: {reg[key].get('hypothesis')}"
         srows.append([n.get("name") or key, n.get("family_name"), hyp, n.get("source"), n.get("markets") or markets,
-                      n.get("stage"), n.get("period")] + nums + [verdict, status, n.get("reason")])
+                      n.get("stage"), n.get("period")] + nums + [verdict, status, n.get("reason"),
+                      f"=MAX({blk.pbo_rng})" if blk is not None and blk.pbo_rng else "n/a"])
     last = first_row + len(srows) - 1
 
     ws["A4"] = "Key figures"
@@ -744,15 +772,16 @@ def summary_tab(ws, root, src: Sources, notes: dict, order: list, blocks: dict, 
 
     ws["A11"] = "Strategies"
     ws["A11"].font = f_sect
-    sf = [None] * 7 + [INT, INT, INT, MONEY, MONEY, MONEY, PF, None, None, None]
-    sw = [22, 18, 40, 26, 9, 15, 11, 12, 11, 11, 12, 12, 12, 10, 16, 15, 46]
+    sf = [None] * 7 + [INT, INT, INT, MONEY, MONEY, MONEY, PF, None, None, None, "0.000"]
+    sw = [22, 18, 40, 26, 9, 15, 11, 12, 11, 11, 12, 12, 12, 10, 16, 15, 46, 11]
     wrap = (1, 2, 3, 4, 6, 15, 16, 17)
-    table(ws, 12, sh, srows, sf, sw, wrap_cols=wrap, center_cols=(5, 7, 8, 9, 10))
+    centre = (5, 7, 8, 9, 10, 18)
+    table(ws, 12, sh, srows, sf, sw, wrap_cols=wrap, center_cols=centre)
     for r in range(first_row, last + 1):
         ws.row_dimensions[r].height = 66
-        for c in range(1, 18):
+        for c in range(1, 19):
             ws.cell(r, c).alignment = Alignment(wrap_text=c in wrap, vertical="top",
-                                                horizontal="center" if c in (5, 7, 8, 9, 10) else None)
+                                                horizontal="center" if c in centre else None)
     if srows:
         rng = f"O{first_row}:O{last}"
         word_rules(ws, rng, good=("PASS",), warn=("INCONCLUSIVE",), bad_else=True)

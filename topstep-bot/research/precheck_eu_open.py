@@ -258,8 +258,28 @@ def append_journal(rows: list, path: Path = JOURNAL) -> None:
             w.writerow({k: r.get(k, "") for k in JOURNAL_FIELDS})
 
 
+def daily_net(t: pd.DataFrame, rule: str, contract: str, slip_rt: int = SLIP_RT[0]) -> pd.DataFrame:
+    """Daily net $ of one micro for a rule: every session in the table, $0
+    when not traded; traded sessions earn (gross - slip_rt - fee) ticks, the
+    same definition as the summary's net_2."""
+    traded = t[rule.lower()].astype(bool).to_numpy()
+    g = t["gross"].astype(float).to_numpy()
+    net = np.where(traded, (g - slip_rt - fee_ticks(contract)) * tick_value(contract), 0.0)
+    return pd.DataFrame({"session_date": t["session_date"].to_numpy(), "net_pnl": net})
+
+
+def record_trials(ledger, run_id: str, tables: dict, cells: dict, commit: str) -> None:
+    """One trial per (rule, market) cell with its daily net series."""
+    for (rule, m), c in cells.items():
+        ledger.record(trial_id=f"{run_id}_{rule}_{m}", script="research/precheck_eu_open.py",
+                      family="eu_open", variant=rule, params={"rule": rule}, market=m,
+                      daily=daily_net(tables[m], rule, CONTRACT[m]), n_trades=c["n"],
+                      code_commit=commit)
+
+
 def run(start: str = DEV_START, end: str = DEV_END, journal: Path | None = JOURNAL,
-        out_root: Path | None = None) -> dict:
+        out_root: Path | None = None, ledger=None) -> dict:
+    """ledger: trials.Ledger; None -> the repo ledger when `journal` is set."""
     check_dates(start, end)
     now = datetime.now(timezone.utc)
     run_id = f"{now:%Y%m%d-%H%M%S}_eu_open"
@@ -294,6 +314,9 @@ def run(start: str = DEV_START, end: str = DEV_END, journal: Path | None = JOURN
                          "verdict": vd[0],
                          "code_commit": commit + ("-dirty" if dirty else "")}
                         for (r, m), c in cells.items()], journal)
+        from research import trials
+        record_trials(ledger or trials.Ledger.at(bt.ROOT), run_id, tables, cells,
+                      commit + ("-dirty" if dirty else ""))
     return {"run_id": run_id, "out": out, "cells": cells, "counters": cnt,
             "verdict": vd, "report": txt}
 

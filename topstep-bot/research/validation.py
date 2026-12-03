@@ -58,12 +58,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from research import backtester as bt  # noqa: E402
+from research import overfit  # noqa: E402
+from research import synthetic  # noqa: E402
 from research import topstep_sim as ts  # noqa: E402
+from research import trials  # noqa: E402
 from research.delay import DelayedSignals  # noqa: E402
 from research.workbook_hook import refresh_workbook  # noqa: E402
 from strategies.base import Signal, Strategy  # noqa: E402
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
+SHUFFLE_MODES = ("intraday", "sessions", "both")
 CONFIG_PATH = ROOT / "config" / "validation.yaml"
 REGISTRY_CSV = ROOT / "journal" / "strategy_registry.csv"
 RUNS_CSV = ROOT / "journal" / "validation_runs.csv"
@@ -145,7 +149,9 @@ def _append_row(path: Path, fields: list, row: dict) -> None:
 # ---------------------------------------------------------------- registry
 
 REG_FIELDS = ["strategy_id", "family", "version", "module", "registered_utc",
-              "hypothesis", "markets", "params", "sensitivity", "param_grid"]
+              "hypothesis", "markets", "params", "sensitivity", "param_grid",
+              # validator 1.2.0 (older rows are blank: no ancestors, intraday)
+              "ancestors", "shuffle_mode"]
 
 
 def strategy_id(name: str, version: str) -> str:
@@ -154,9 +160,14 @@ def strategy_id(name: str, version: str) -> str:
 
 def register(strategy: Strategy, module: str, hypothesis: str, markets: list,
              sensitivity: dict, grid: dict | None = None,
-             path: Path | None = None, now: datetime | None = None) -> str:
-    """Append a strategy version to the registry. Refuses duplicates."""
+             path: Path | None = None, now: datetime | None = None,
+             ancestors: list | None = None, shuffle_mode: str = "intraday") -> str:
+    """Append a strategy version to the registry. Refuses duplicates.
+    ancestors: families whose trials also count for G10 (e.g. a search).
+    shuffle_mode: G12 data shuffle, intraday / sessions / both."""
     path = path or REGISTRY_CSV
+    if shuffle_mode not in SHUFFLE_MODES:
+        raise RegistryError(f"shuffle_mode must be one of {SHUFFLE_MODES}")
     sid = strategy_id(strategy.name, strategy.version)
     if any(r["strategy_id"] == sid for r in _read_rows(path)):
         raise RegistryError(f"{sid} is already registered (append-only)")
@@ -184,6 +195,8 @@ def register(strategy: Strategy, module: str, hypothesis: str, markets: list,
         "params": json.dumps(params, sort_keys=True),
         "sensitivity": json.dumps(sensitivity, sort_keys=True),
         "param_grid": json.dumps(grid, sort_keys=True) if grid else "",
+        "ancestors": ",".join(a for a in (ancestors or []) if a),
+        "shuffle_mode": shuffle_mode,
     })
     return sid
 
@@ -226,7 +239,11 @@ RUN_FIELDS = [
     "null_hold_min", "var_warning",
     # validator 1.1.0 (older rows are blank here)
     "G7", "G8", "G9", "delay_net", "net_wo_best5pct", "net_wo_best_year",
-    "best_year", "ci_low", "ci_high"]
+    "best_year", "ci_low", "ci_high",
+    # validator 1.2.0 (older rows are blank here)
+    "G10", "G11", "G12", "G13", "dsr_prob", "dsr_sr", "dsr_sr0", "trials_raw",
+    "trials_eff", "dsr_prob_all", "trials_all_raw", "trials_all_eff", "pbo",
+    "pbo_slope", "shuffle_mode", "shuffle_net_p95", "noise_net_median"]
 
 
 def family_validation_runs(family: str, path: Path | None = None) -> int:
@@ -252,6 +269,8 @@ class PeriodData:
     prep: bt.Prepared
     start: pd.Timestamp
     end: pd.Timestamp
+    bars: pd.DataFrame | None = None        # raw bars (incl. warm-up), for G12/G13
+    sessions: pd.DataFrame | None = None
 
 
 def load_period(market: str, period: str, cfg: dict, eng: bt.EngineConfig,
@@ -262,7 +281,14 @@ def load_period(market: str, period: str, cfg: dict, eng: bt.EngineConfig,
     warm = start - pd.Timedelta(days=int(cfg["periods"]["warmup_calendar_days"]))
     bars, sessions = (loader or bt.load_market)(
         market, str(warm.date()), str(end.date()), eng.holdout_start)
-    return PeriodData(bt.prepare(bars, sessions, eng), start, end)
+    return PeriodData(bt.prepare(bars, sessions, eng), start, end, bars, sessions)
+
+
+def transformed_period(pdata: PeriodData, bars: pd.DataFrame, sessions,
+                       eng: bt.EngineConfig) -> PeriodData:
+    """The same period on transformed bars (prepared again)."""
+    return PeriodData(bt.prepare(bars, sessions, eng), pdata.start, pdata.end,
+                      bars, sessions)
 
 
 def slice_period(res: bt.Result, start, end):
@@ -568,7 +594,8 @@ def run_walk_forward(grid: dict, dev: PeriodData, make, spec, eng, contracts,
                          wf["step_years"])
     names = list(grid)
     points = [dict(zip(names, vals)) for vals in itertools.product(*grid.values())]
-    trades_by_point = [backtest(dev, make(p), spec, eng)[0] for p in points]
+    runs = [backtest(dev, make(p), spec, eng) for p in points]
+    trades_by_point = [t for t, _ in runs]
 
     def part(t, a, b):
         return t[(t["session_date"] >= a) & (t["session_date"] <= b)]
@@ -588,7 +615,107 @@ def run_walk_forward(grid: dict, dev: PeriodData, make, spec, eng, contracts,
         {"net_pnl": [], "r_multiple": []})
     m = metrics(allt, contracts)
     return {"windows": rows, "net": m["net"], "n": m["n"], "exp_r": m["exp_r"],
-            "grid_points": len(points)}
+            "grid_points": len(points), "pbo": grid_pbo([d for _, d in runs], cfg)}
+
+
+# ---------------------------------------------------------------- G11 PBO
+
+def grid_pbo(dailies: list, cfg: dict) -> dict | None:
+    """PBO (CSCV) on the development daily net series of every grid point.
+    None for a single point (nothing was selected). An error (too few
+    sessions) is returned as {"error": ...}."""
+    if len(dailies) < 2:
+        return None
+    M = np.column_stack([d["net_pnl"].to_numpy(float) for d in dailies])
+    try:
+        r = overfit.pbo(M, int(cfg["gates"]["g11"]["blocks"]))
+    except ValueError as e:
+        return {"error": str(e)}
+    return {k: r[k] for k in ("pbo", "slope", "intercept", "n_combos", "blocks",
+                              "n_variants", "n_obs", "logit_median")} | {
+        "logit_q": [float(x) for x in np.percentile(r["logits"], [10, 25, 50, 75, 90])]}
+
+
+# ---------------------------------------------------------------- G10 deflated Sharpe
+
+def dsr_block(daily: pd.DataFrame, family: str, ancestors: list, cfg: dict,
+              ledger: "trials.Ledger", mode: str) -> dict:
+    """Deflated Sharpe of this exam's validation daily series against the
+    counted trials in the ledger (this exam counts as one more trial).
+    Counted N = 1: plain probabilistic Sharpe (SR0 = 0). N >= 2: needs at
+    least 2 counted Sharpes for the variance, else it cannot deflate. The
+    formula uses the effective (clustered) N."""
+    g = cfg["gates"]["g10"]
+    s = trials.series_stats(daily["net_pnl"])
+    rows = trials.counted(ledger.rows(), family, ancestors, mode)
+    cur = pd.Series(daily["net_pnl"].to_numpy(float),
+                    index=pd.to_datetime(daily["session_date"]).to_numpy())
+    series = {r["trial_id"]: ledger.load_daily(r) for r in rows}
+    series["__this_exam__"] = cur
+    eff = overfit.effective_n(series, float(g["cluster_corr"]), int(g["min_overlap_days"]))
+    sharpes = [x for x in (trials.to_float(r.get("sharpe")) for r in rows) if x is not None]
+    if s["sharpe"] is not None:
+        sharpes.append(s["sharpe"])                 # this exam is one of the trials
+    out = {"mode": mode, "n_raw": eff["n_raw"], "n_eff": eff["n_eff"],
+           "n_with_series": eff["n_with_series"], "n_sharpes": len(sharpes),
+           "sr": s["sharpe"], "skew": s["skew"], "kurt": s["kurt"], "n_days": s["n_days"],
+           "var": None, "sr0": None, "prob": None, "reason": None}
+    if s["sharpe"] is None:
+        out["reason"] = "Sharpe undefined (zero variance or too few sessions)"
+        return out
+    skew = 0.0 if s["skew"] is None else s["skew"]
+    kurt = 3.0 if s["kurt"] is None else s["kurt"]
+    if eff["n_raw"] == 1:
+        var, n_used = 0.0, 1
+    elif len(sharpes) >= 2:
+        var, n_used = float(np.var(sharpes, ddof=1)), eff["n_eff"]
+    else:
+        out["reason"] = (f"cannot deflate: {eff['n_raw']} counted trials but only "
+                         f"{len(sharpes)} with a Sharpe")
+        return out
+    d = overfit.deflated_sharpe_detail(s["sharpe"], s["n_days"], skew, kurt, n_used, var)
+    out.update(var=var, sr0=d["sr0"], prob=d["prob"], n_used=n_used)
+    return out
+
+
+# ---------------------------------------------------------------- G12 / G13 synthetic data
+
+def _seeds(gcfg: dict) -> list:
+    return list(range(int(gcfg["seed_start"]), int(gcfg["seed_start"]) + int(gcfg["seeds"])))
+
+
+def run_shuffle(pdata: PeriodData, make, spec, eng, contracts, cfg, mode: str) -> dict:
+    """Net of the strategy on shuffled copies of the period, per shuffle kind."""
+    if mode not in SHUFFLE_MODES:
+        raise ValueError(f"shuffle_mode must be one of {SHUFFLE_MODES}, got {mode!r}")
+    g = cfg["gates"]["g12"]
+    kinds = ["intraday", "sessions"] if mode == "both" else [mode]
+    out = {"mode": mode, "kinds": {}, "percentile": float(g["percentile"])}
+    for kind in kinds:
+        nets, t0 = [], time.perf_counter()
+        for seed in _seeds(g):
+            if kind == "intraday":
+                b, s = synthetic.shuffle_intraday(pdata.bars, seed, spec.tick_size), pdata.sessions
+            else:
+                b, s = synthetic.shuffle_sessions(pdata.bars, pdata.sessions, seed, spec.tick_size)
+            t, _ = backtest(transformed_period(pdata, b, s, eng), make(None), spec, eng)
+            nets.append(metrics(t, contracts)["net"])
+        out["kinds"][kind] = {"nets": nets, "p": float(np.percentile(nets, g["percentile"])),
+                              "mean": float(np.mean(nets)),
+                              "sec_per_seed": (time.perf_counter() - t0) / max(1, len(nets))}
+    return out
+
+
+def run_noise(pdata: PeriodData, make, spec, eng, contracts, cfg) -> dict:
+    g = cfg["gates"]["g13"]
+    nets, t0 = [], time.perf_counter()
+    for seed in _seeds(g):
+        b = synthetic.price_noise(pdata.bars, seed, spec.tick_size, int(g["ticks"]))
+        t, _ = backtest(transformed_period(pdata, b, pdata.sessions, eng), make(None), spec, eng)
+        nets.append(metrics(t, contracts)["net"])
+    return {"nets": nets, "median": float(np.median(nets)), "ticks": int(g["ticks"]),
+            "share": float(g["min_share_of_real"]),
+            "sec_per_seed": (time.perf_counter() - t0) / max(1, len(nets))}
 
 
 # ---------------------------------------------------------------- G7 delay
@@ -799,10 +926,48 @@ def evaluate_gates(R: dict, cfg: dict) -> dict:
         put("G9", ci["low"] > 0,
             f"mean daily net ${ci['mean']:,.2f}, {ci['ci']:.0%} CI "
             f"[${ci['low']:,.2f}, ${ci['high']:,.2f}] (moving-block, block {ci['block']})")
+    # ---- validator 1.2.0
+    d = R.get("dsr")
+    if d is None:
+        put("G10", False, "deflated Sharpe not computed")
+    elif d["prob"] is None or not math.isfinite(d["prob"]):
+        put("G10", False, d.get("reason") or "deflated Sharpe undefined")
+    else:
+        need = float(g["g10"]["min_prob"])
+        put("G10", d["prob"] >= need,
+            f"DSR {d['prob']:.3f} (need >= {need:.2f}); Sharpe {d['sr']:.2f} vs SR0 "
+            f"{d['sr0']:.2f}; trials ({d['mode']}) raw {d['n_raw']}, effective {d['n_eff']}")
+    pb = None if wf is None else wf.get("pbo")
+    if wf is None or pb is None:
+        put("G11", None, "n/a: single-rule strategy (no parameter grid)")
+    elif "error" in pb:
+        put("G11", False, f"PBO not computable: {pb['error']}")
+    else:
+        mx = float(g["g11"]["max_pbo"])
+        put("G11", pb["pbo"] <= mx,
+            f"PBO {pb['pbo']:.3f} (need <= {mx:.2f}) over {pb['n_variants']} dev grid "
+            f"points, {pb['n_combos']:,} splits; degradation slope {pb['slope']:+.2f}")
+    sh = R.get("shuffle")
+    if sh is None or not sh["kinds"]:
+        put("G12", False, "no shuffled runs")
+    else:
+        parts = [f"{k}: p{sh['percentile']:.0f} ${v['p']:,.0f}" for k, v in sh["kinds"].items()]
+        put("G12", all(base["net"] > v["p"] for v in sh["kinds"].values()),
+            f"net ${base['net']:,.0f} vs shuffled ({sh['mode']}) " + "; ".join(parts))
+    nz = R.get("noise")
+    if nz is None or not nz["nets"]:
+        put("G13", False, "no noise runs")
+    else:
+        floor = nz["share"] * base["net"]
+        put("G13", nz["median"] > 0 and nz["median"] >= floor,
+            f"median net ${nz['median']:,.0f} over {len(nz['nets'])} seeds of "
+            f"+-{nz['ticks']} tick noise (need > 0 and >= {nz['share']:.0%} of real "
+            f"${base['net']:,.0f})")
     if gates["G0"]["status"] == "FAIL":
         verdict = "INSUFFICIENT EVIDENCE"
     elif all(gates[k]["status"] in ("PASS", "N/A") for k in
-             ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9")):
+             ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9",
+              "G10", "G11", "G12", "G13")):
         verdict = "PASS"
     else:
         verdict = "FAIL"
@@ -824,9 +989,11 @@ def validate(entry: dict, market: str, cfg: dict, *, contracts: int | None = Non
              boot_paths: int | None = None, dll: bool | None = None,
              loader=None, factory=None, spec: bt.ContractSpec | None = None,
              eng: bt.EngineConfig | None = None, rules: ts.Rules | None = None,
-             runs_path: Path | None = None, other: bool = True, log=print) -> dict:
+             runs_path: Path | None = None, other: bool = True, log=print,
+             ledger: "trials.Ledger | None" = None) -> dict:
     """Run the whole exam. Returns the collected numbers plus the gate table."""
     t0 = time.perf_counter()
+    ledger = ledger or trials.Ledger.at(ROOT)
     d = cfg["defaults"]
     contracts = contracts or d["contracts"]
     null_seeds = d["null_seeds"] if null_seeds is None else null_seeds
@@ -886,6 +1053,17 @@ def validate(entry: dict, market: str, cfg: dict, *, contracts: int | None = Non
                               float(cfg["gates"]["g8"]["drop_best_trades_share"]))
     R["ci"] = daily_ci(daily["net_pnl"].to_numpy(), contracts, cfg)
     R["regime"] = regime_breakdown(pdata, trades, daily, contracts, cfg)
+    ancestors = trials.parse_ancestors(entry.get("ancestors"))
+    log(f"[{market}] deflated Sharpe (trial ledger)")
+    R["daily"], R["ledger"], R["ancestors"] = daily, ledger, ancestors
+    gmode = cfg["gates"]["g10"]["count"]
+    R["dsr"] = dsr_block(daily, entry["family"], ancestors, cfg, ledger, gmode)
+    R["dsr_other"] = dsr_block(daily, entry["family"], ancestors, cfg, ledger,
+                               "all" if gmode == "family" else "family")
+    smode = entry.get("shuffle_mode") or "intraday"
+    log(f"[{market}] shuffled data ({smode}) and price noise")
+    R["shuffle"] = run_shuffle(pdata, make, spec, eng, contracts, cfg, smode)
+    R["noise"] = run_noise(pdata, make, spec, eng, contracts, cfg)
     R["other"] = None
     if other:
         om = other_market(market)
@@ -931,7 +1109,9 @@ def render_report(R: dict, cfg: dict) -> str:
     names = {"G0": "G0 sample", "G1": "G1 after-cost edge", "G2": "G2 beats random",
              "G3": "G3 cost stress", "G4": "G4 sensitivity",
              "G5": "G5 Topstep economics", "G6": "G6 walk-forward",
-             "G7": "G7 delay", "G8": "G8 concentration", "G9": "G9 bootstrap CI"}
+             "G7": "G7 delay", "G8": "G8 concentration", "G9": "G9 bootstrap CI",
+             "G10": "G10 deflated Sharpe", "G11": "G11 overfitting (PBO)",
+             "G12": "G12 shuffled data", "G13": "G13 price noise"}
     for k, v in R["gates"].items():
         L.append(f"| {names[k]} | {v['status']} | {v['detail']} |")
     L += ["", "## Strategy (validation period)", "",
@@ -993,6 +1173,7 @@ def render_report(R: dict, cfg: dict) -> str:
     else:
         L += ["", "## Walk-forward", "", "n/a: the strategy declares no parameter grid."]
     L += render_new_gates(R)
+    L += render_round2(R, cfg)
     if R["other"]:
         o = R["other"]
         L += ["", f"## Advisory: {o['market']} ({o['contract']}), same period (not a gate)",
@@ -1050,6 +1231,70 @@ def render_new_gates(R: dict) -> list:
     return L
 
 
+def _fmt(x, spec=".3f"):
+    return "n/a" if x is None or (isinstance(x, float) and not math.isfinite(x)) else format(x, spec)
+
+
+def render_round2(R: dict, cfg: dict) -> list:
+    """Report sections for G10-G13 (validator 1.2.0)."""
+    L, b = [], R["base"]
+    d, o = R.get("dsr"), R.get("dsr_other")
+    if d:
+        L += ["", "## G10 deflated Sharpe ratio (Bailey and Lopez de Prado 2014)", "",
+              f"Validation daily net: {d['n_days']} sessions, Sharpe {_fmt(d['sr'], '.2f')} "
+              f"(annualised), skew {_fmt(d['skew'], '.2f')}, kurtosis {_fmt(d['kurt'], '.2f')}. "
+              "This exam counts as one more trial.", "",
+              "| trials counted | raw N | effective N | with daily series | with Sharpe | "
+              "V(Sharpe) | SR0 | DSR |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
+        for x, tag in ((d, "gate"), (o, "shown only")):
+            if x:
+                L.append(f"| {x['mode']} ({tag}) | {x['n_raw']} | {x['n_eff']} | "
+                         f"{x['n_with_series']} | {x['n_sharpes']} | {_fmt(x['var'])} | "
+                         f"{_fmt(x['sr0'], '.2f')} | {_fmt(x['prob'])} |")
+        g = cfg["gates"]["g10"]
+        L += ["", f"Effective N: average-linkage clusters of daily net correlation, cut at "
+              f"rho {g['cluster_corr']} (pairs with < {g['min_overlap_days']} common sessions "
+              "uncorrelated; trials without a series are their own cluster). The formula uses "
+              "the effective N; counted N = 1 is a plain probabilistic Sharpe (SR0 = 0)."
+              + (f" Ancestors: {', '.join(R['ancestors'])}." if R.get("ancestors") else "")]
+        for x in (d, o):
+            if x and x.get("reason"):
+                L.append(f"- {x['mode']}: {x['reason']}")
+    wf = R.get("wf")
+    pb = None if wf is None else wf.get("pbo")
+    L += ["", "## G11 probability of backtest overfitting (CSCV, development grid)", ""]
+    if pb is None:
+        L.append("n/a: single-rule strategy (no parameter grid to select from).")
+    elif "error" in pb:
+        L.append(f"Not computable: {pb['error']}.")
+    else:
+        q = pb["logit_q"]
+        L += [f"- {pb['n_variants']} grid points x {pb['n_obs']} development sessions, "
+              f"{pb['blocks']} blocks, {pb['n_combos']:,} in/out-of-sample splits",
+              f"- PBO {pb['pbo']:.3f}; logit of the IS-best point's OOS rank: p10 {q[0]:+.2f}, "
+              f"p25 {q[1]:+.2f}, median {q[2]:+.2f}, p75 {q[3]:+.2f}, p90 {q[4]:+.2f}",
+              f"- degradation: OOS Sharpe = {pb['intercept']:+.4f} {pb['slope']:+.3f} x IS Sharpe "
+              "(daily units)"]
+    sh = R.get("shuffle")
+    if sh:
+        L += ["", f"## G12 shuffled data (mode {sh['mode']})", "",
+              "| shuffle | seeds | mean net $ | p" + f"{sh['percentile']:.0f} net $ | real net $ | "
+              "s per seed |", "|---|---:|---:|---:|---:|---:|"]
+        for k, v in sh["kinds"].items():
+            L.append(f"| {k} | {len(v['nets'])} | {v['mean']:,.0f} | {v['p']:,.0f} | "
+                     f"{b['net']:,.0f} | {v['sec_per_seed']:.1f} |")
+        L += ["", "intraday: bars 2..n of each session permuted (open, close and bar moves kept, "
+              "timing destroyed). sessions: whole sessions permuted in order and re-based "
+              "(day-to-day structure destroyed)."]
+    nz = R.get("noise")
+    if nz:
+        L += ["", f"## G13 price noise (+-{nz['ticks']} tick on every O, H, L, C)", "",
+              f"- {len(nz['nets'])} seeds: median net ${nz['median']:,.0f}, min "
+              f"${min(nz['nets']):,.0f}, max ${max(nz['nets']):,.0f}; real net ${b['net']:,.0f}",
+              f"- {nz['sec_per_seed']:.1f} s per seed"]
+    return L
+
+
 def write_outputs(R: dict, cfg: dict, report_dir: Path | None = None,
                   runs_path: Path | None = None) -> Path:
     report_dir = report_dir or REPORT_DIR
@@ -1100,9 +1345,47 @@ def write_outputs(R: dict, cfg: dict, report_dir: Path | None = None,
             "best_year": "" if R["conc"]["best_year"] is None else R["conc"]["best_year"]}),
         **({} if not R.get("ci") or R["ci"]["low"] is None else {
             "ci_low": round(R["ci"]["low"], 2), "ci_high": round(R["ci"]["high"], 2)}),
+        **_round2_fields(R),
     }
     _append_row(runs_path or RUNS_CSV, RUN_FIELDS, row)
+    if R.get("ledger") is not None and R.get("daily") is not None:
+        R["ledger"].record(
+            trial_id=row["validation_id"], script="research/validation.py",
+            family=R["family"], variant=R["strategy_id"], params=None,
+            market=R["market"], daily=R["daily"], n_trades=b["n"],
+            net=float(R["daily"]["net_pnl"].sum()),
+            code_commit=commit + ("-dirty" if dirty else ""), exam_look=True,
+            run_utc=row["run_utc"])
     return path
+
+
+def _round2_fields(R: dict) -> dict:
+    def r(x, nd=4):
+        return "" if x is None or (isinstance(x, float) and not math.isfinite(x)) else round(x, nd)
+    out = {}
+    d, o = R.get("dsr"), R.get("dsr_other")
+    if d:
+        out.update(dsr_prob=r(d["prob"]), dsr_sr=r(d["sr"]), dsr_sr0=r(d["sr0"]),
+                   trials_raw=d["n_raw"], trials_eff=d["n_eff"])
+    if o:
+        key = "all" if o["mode"] == "all" else None
+        if key:
+            out.update(dsr_prob_all=r(o["prob"]), trials_all_raw=o["n_raw"],
+                       trials_all_eff=o["n_eff"])
+        elif d:            # gate counted all: the "all" columns hold the gate's numbers
+            out.update(dsr_prob_all=r(d["prob"]), trials_all_raw=d["n_raw"],
+                       trials_all_eff=d["n_eff"])
+    pb = (R.get("wf") or {}).get("pbo")
+    if pb and "error" not in pb:
+        out.update(pbo=r(pb["pbo"]), pbo_slope=r(pb["slope"]))
+    sh = R.get("shuffle")
+    if sh and sh["kinds"]:
+        out.update(shuffle_mode=sh["mode"], shuffle_net_p95=";".join(
+            f"{k}:{v['p']:.2f}" for k, v in sh["kinds"].items()))
+    nz = R.get("noise")
+    if nz and nz["nets"]:
+        out["noise_net_median"] = round(nz["median"], 2)
+    return out
 
 
 def gate_table(R: dict) -> str:
@@ -1137,6 +1420,11 @@ def main(argv=None) -> int:
     r.add_argument("--markets", required=True, help="e.g. nq,es")
     r.add_argument("--sens", action="append", default=[], help="name:type:min:max")
     r.add_argument("--grid", help="JSON {param: [values]} (default: strategy.param_grid())")
+    r.add_argument("--ancestors", default="",
+                   help="comma-separated families whose trials also count for G10")
+    r.add_argument("--shuffle-mode", choices=SHUFFLE_MODES, default="intraday",
+                   help="G12: intraday (timing inside the session matters), sessions "
+                        "(session-long holds), both")
     r.add_argument("--no-export", action="store_true",
                    help="do not refresh journal/strategy_results.xlsx")
     v = sub.add_parser("run")
@@ -1161,7 +1449,9 @@ def main(argv=None) -> int:
             cast = int if typ == "int" else float
             sens[name] = {"type": typ, "min": cast(lo), "max": cast(hi)}
         sid = register(strat, a.strategy, a.hypothesis, a.markets.split(","),
-                       sens, json.loads(a.grid) if a.grid else None)
+                       sens, json.loads(a.grid) if a.grid else None,
+                       ancestors=trials.parse_ancestors(a.ancestors),
+                       shuffle_mode=a.shuffle_mode)
         print(f"registered {sid}")
         if not a.no_export:
             refresh_workbook()

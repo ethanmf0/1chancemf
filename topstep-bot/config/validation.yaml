@@ -52,5 +52,31 @@ gates:
   # early-close cutoff), known before the day starts. Bucket cut points are
   # quantiles i/buckets over the validation period's days (3 = terciles).
   regime: {vol_lookback_sessions: 20, buckets: 3}
+  # ---- validator 1.2.0: multiple testing and robustness to the data
+  # G10 deflated Sharpe ratio (Bailey and Lopez de Prado 2014): the
+  # probability that the validation-period Sharpe beats the best Sharpe
+  # expected by luck from the trials tried (journal/trials.csv; this exam
+  # counts as one more). count: family = trials of the strategy's family plus
+  # the families in its registry `ancestors`; all = every trial in the ledger
+  # (the report always shows both; the gate uses this one). Effective N =
+  # average-linkage clusters of the trials' daily net correlation cut at
+  # cluster_corr; pairs with fewer than min_overlap_days common sessions are
+  # treated as uncorrelated. Pass if DSR >= min_prob.
+  g10: {min_prob: 0.95, count: family, cluster_corr: 0.5, min_overlap_days: 60}
+  # G11 probability of backtest overfitting (CSCV, Bailey et al. 2017) on the
+  # DEVELOPMENT daily series of every point of the registered parameter grid
+  # (the grid the strategy was chosen from). N/A for a single-rule strategy.
+  # Pass if PBO <= max_pbo.
+  g11: {max_pbo: 0.20, blocks: 16}
+  # G12 shuffled data: the strategy on `seeds` shuffled copies of the
+  # validation period (and warm-up). Shuffle kind from the registry column
+  # shuffle_mode: intraday (bars permuted inside each session), sessions
+  # (whole sessions permuted in order), both. Pass if the real net > the
+  # `percentile` of the shuffled nets (for every kind run).
+  g12: {seeds: 20, seed_start: 1, percentile: 95}
+  # G13 price noise: uniform -ticks..+ticks on every bar's O, H, L, C (seen by
+  # the strategy and used for fills), `seeds` copies. Pass if the median net
+  # > 0 and >= min_share_of_real x the real net.
+  g13: {seeds: 20, seed_start: 1, ticks: 1, min_share_of_real: 0.5}
 
 family_warn_after_runs: 3

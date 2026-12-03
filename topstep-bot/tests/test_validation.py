@@ -9,6 +9,7 @@ import pytest
 
 from research import backtester as bt
 from research import topstep_sim as ts
+from research import trials
 from research import validation as v
 from strategies.base import Signal, Strategy
 from strategies.example_dummy import DummyStrategy
@@ -111,7 +112,8 @@ def entry_for(strategy, reg, markets=("nq",), sens=SENS, module="x"):
 def run_validate(entry, factory, tmp_path, cfg=None, **kw):
     args = dict(contracts=1, null_seeds=40, boot_paths=200, loader=LOADER,
                 factory=factory, spec=SPEC, eng=ENG, rules=RULES,
-                runs_path=tmp_path / "runs.csv", other=False, log=lambda *a: None)
+                runs_path=tmp_path / "runs.csv", other=False, log=lambda *a: None,
+                ledger=trials.Ledger(tmp_path / "trials.csv", tmp_path / "trials"))
     args.update(kw)
     return v.validate(entry, "nq", cfg or cfg_2019(), **args)
 
@@ -541,7 +543,14 @@ def _R(**over):
          "delay": {"net": 400.0, "n": 150, "exp_r": 0.05, "bars": 1},
          "conc": {"n": 150, "k": 8, "share": 0.05, "net_wo_best": 300.0,
                   "best_year": 2020, "net_wo_best_year": 200.0},
-         "ci": {"mean": 1.0, "low": 0.2, "high": 1.8, "ci": 0.9, "block": 5}}
+         "ci": {"mean": 1.0, "low": 0.2, "high": 1.8, "ci": 0.9, "block": 5},
+         # validator 1.2.0 inputs (G10-G13), all passing; G11 needs the grid's PBO
+         "dsr": {"prob": 0.97, "sr": 2.0, "sr0": 0.5, "mode": "family", "n_raw": 5, "n_eff": 3},
+         "shuffle": {"mode": "intraday", "percentile": 95.0,
+                     "kinds": {"intraday": {"p": 200.0, "nets": [0.0] * 20}}},
+         "noise": {"nets": [900.0] * 20, "median": 900.0, "ticks": 1, "share": 0.5}}
+    R["wf"] = {"net": 10.0, "n": 5, "pbo": {"pbo": 0.1, "n_variants": 4, "n_combos": 12870,
+                                            "slope": -0.1}}
     R.update(over)
     return R
 
@@ -667,7 +676,7 @@ def test_advisory_other_market_is_reported_and_not_a_gate(tmp_path, reg):
     assert R["other"]["market"] == "es" and R["other"]["n"] == 250
     # the advisory run adds no gate and changes no gate (G7-G9 are real gates
     # since validator 1.1.0, so check against a run without the advisory)
-    assert set(R["gates"]) == {f"G{i}" for i in range(10)}
+    assert set(R["gates"]) == {f"G{i}" for i in range(14)}     # G10-G13 since 1.2.0
     R0 = run_validate(entry, lambda ov: Edge(**(ov or {})), tmp_path, other=False)
     assert R["gates"] == R0["gates"] and R["verdict"] == R0["verdict"]
     assert "Advisory: es" in v.render_report(R, cfg_2019())
@@ -851,7 +860,7 @@ def test_new_gates_end_to_end_report_and_journal(tmp_path, reg):
     runs, rep = tmp_path / "runs.csv", tmp_path / "reports"
     p = v.write_outputs(R, cfg_2019(), rep, runs)
     row = pd.read_csv(runs, dtype=str, keep_default_na=False).iloc[0]
-    assert (row.G7, row.G8, row.G9, row.validator_version) == ("FAIL", "FAIL", "PASS", "1.1.0")
+    assert (row.G7, row.G8, row.G9, row.validator_version) == ("FAIL", "FAIL", "PASS", "1.2.0")
     assert float(row.delay_net) == pytest.approx(round(exp, 2))
     assert (row.net_wo_best5pct, row.net_wo_best_year, row.best_year) == ("2370.0", "0.0", "2019")
     assert (float(row.ci_low), float(row.ci_high)) == (10.0, 10.0)
@@ -878,7 +887,178 @@ def test_migration_from_validator_1_0_0_keeps_old_rows_and_verdicts(tmp_path):
     assert list(rows.columns) == v.RUN_FIELDS
     assert rows.iloc[0][old].tolist() == old_row                 # old values untouched
     new_cols = v.RUN_FIELDS[len(old):]
-    assert new_cols == ["G7", "G8", "G9", "delay_net", "net_wo_best5pct",
-                        "net_wo_best_year", "best_year", "ci_low", "ci_high"]
-    assert rows.iloc[0][new_cols].tolist() == [""] * 9
+    assert new_cols[:9] == ["G7", "G8", "G9", "delay_net", "net_wo_best5pct",
+                            "net_wo_best_year", "best_year", "ci_low", "ci_high"]
+    assert rows.iloc[0][new_cols].tolist() == [""] * len(new_cols)
     assert (rows.iloc[1].G7, rows.iloc[1].ci_low) == ("PASS", "1.5")
+
+
+# ------------------------------------------------------------ validator 1.2.0: G10-G13
+
+def test_each_round2_gate_failing_alone_fails_the_verdict():
+    cfg = cfg_2019()
+    R0 = _R()
+    assert v.evaluate_gates(R0, cfg)["verdict"] == "PASS"
+    d, sh, nz, wf = R0["dsr"], R0["shuffle"], R0["noise"], R0["wf"]
+    k2 = {"intraday": {"p": 200.0, "nets": []}, "sessions": {"p": 1000.0, "nets": []}}
+    for over, gate in ((dict(dsr={**d, "prob": 0.949}), "G10"),
+                       (dict(dsr={**d, "prob": None, "reason": "cannot deflate: x"}), "G10"),
+                       (dict(dsr=None), "G10"),
+                       (dict(wf={**wf, "pbo": {**wf["pbo"], "pbo": 0.21}}), "G11"),
+                       (dict(wf={**wf, "pbo": {"error": "too few rows"}}), "G11"),
+                       (dict(shuffle={**sh, "kinds": {"intraday": {"p": 1000.0, "nets": []}}}), "G12"),
+                       (dict(shuffle={**sh, "mode": "both", "kinds": k2}), "G12"),
+                       (dict(shuffle=None), "G12"),
+                       (dict(noise={**nz, "median": 499.0}), "G13"),
+                       (dict(noise={**nz, "median": -1.0}), "G13"),
+                       (dict(noise=None), "G13")):
+        out = v.evaluate_gates(_R(**over), cfg)
+        assert out["gates"][gate]["status"] == "FAIL", over
+        assert out["verdict"] == "FAIL", over
+    # boundaries pass
+    assert v.evaluate_gates(_R(dsr={**d, "prob": 0.95}), cfg)["gates"]["G10"]["status"] == "PASS"
+    assert v.evaluate_gates(_R(noise={**nz, "median": 500.0}), cfg)["gates"]["G13"]["status"] == "PASS"
+    c = copy.deepcopy(cfg); c["gates"]["g11"]["max_pbo"] = 0.05
+    assert v.evaluate_gates(_R(), c)["gates"]["G11"]["status"] == "FAIL"
+
+
+def test_g11_is_na_for_single_rule_strategies():
+    cfg = cfg_2019()
+    for wf in (None, {"net": 10.0, "n": 5, "pbo": None}):
+        out = v.evaluate_gates(_R(wf=wf), cfg)
+        assert out["gates"]["G11"]["status"] == "N/A" and out["verdict"] == "PASS"
+
+
+def _noisy_daily(seed, n=250, mu=1.0):
+    rng = np.random.default_rng(seed)
+    return pd.DataFrame({"session_date": pd.bdate_range("2019-01-02", periods=n),
+                         "net_pnl": rng.normal(mu, 10.0, n)})
+
+
+def test_dsr_block_small_n_rules_and_counting(tmp_path):
+    from research import overfit
+    cfg = cfg_2019()
+    L = trials.Ledger(tmp_path / "t.csv", tmp_path / "d")
+    daily = _noisy_daily(1)
+    s = trials.series_stats(daily["net_pnl"])
+    # counted N = 1 (only this exam): plain probabilistic Sharpe, SR0 = 0
+    one = v.dsr_block(daily, "fam", [], cfg, L, "family")
+    assert (one["n_raw"], one["sr0"]) == (1, 0.0)
+    psr = overfit.probabilistic_sharpe(s["sharpe"] / np.sqrt(252), 0.0, 250, s["skew"], s["kurt"])
+    assert one["prob"] == pytest.approx(psr)
+    # N >= 2 but fewer than 2 Sharpes (partial rows only): cannot deflate
+    for i in range(2):
+        L.record(trial_id=f"p{i}", script="s", family="fam", variant="v", params=None,
+                 market="nq", daily=None, n_trades=10)
+    cant = v.dsr_block(daily, "fam", [], cfg, L, "family")
+    assert cant["prob"] is None and cant["reason"].startswith("cannot deflate")
+    assert v.evaluate_gates(_R(dsr=cant), cfg)["gates"]["G10"]["status"] == "FAIL"
+    # with series: deflated below the single-trial value; partial rows are own clusters
+    for i in range(3):
+        L.record(trial_id=f"f{i}", script="s", family="fam", variant="v", params=None,
+                 market="nq", daily=_noisy_daily(10 + i, mu=0.0), n_trades=10)
+    L.record(trial_id="anc", script="s", family="search", variant="v", params=None,
+             market="nq", daily=_noisy_daily(20, mu=0.0), n_trades=10)
+    L.record(trial_id="other", script="s", family="zzz", variant="v", params=None,
+             market="nq", daily=daily, n_trades=10)
+    fam = v.dsr_block(daily, "fam", [], cfg, L, "family")
+    assert fam["n_raw"] == 6 and fam["n_sharpes"] == 4 and fam["n_eff"] == 6
+    assert fam["prob"] < one["prob"] and fam["sr0"] > 0
+    anc = v.dsr_block(daily, "fam", ["search"], cfg, L, "family")
+    assert anc["n_raw"] == 7
+    allm = v.dsr_block(daily, "fam", [], cfg, L, "all")
+    # "other" is an identical series: it joins this exam's cluster
+    assert allm["n_raw"] == 8 and allm["n_eff"] == 7
+    flat = _noisy_daily(1).assign(net_pnl=0.0)
+    assert v.dsr_block(flat, "fam", [], cfg, L, "family")["reason"].startswith("Sharpe undefined")
+
+
+def test_g12_intraday_shuffle_destroys_the_planted_edge_and_sessions_keeps_it():
+    cfg = cfg_2019()
+    pdata = v.load_period("nq", "validation", cfg, ENG, LOADER)
+    make = lambda ov: Edge(**(ov or {}))  # noqa: E731
+    real = v.metrics(v.backtest(pdata, Edge(), SPEC, ENG)[0], 1)["net"]
+    sh = v.run_shuffle(pdata, make, SPEC, ENG, 1, cfg, "both")
+    assert set(sh["kinds"]) == {"intraday", "sessions"} and sh["mode"] == "both"
+    intra, sess = sh["kinds"]["intraday"], sh["kinds"]["sessions"]
+    assert len(intra["nets"]) == cfg["gates"]["g12"]["seeds"]
+    assert real > max(intra["nets"]) and intra["mean"] < 0.3 * real
+    # the edge is inside each day, so moving whole days around keeps it
+    assert sess["mean"] == pytest.approx(real, rel=0.2)
+    out = v.evaluate_gates(_R(base={"n": 250, "net": real, "exp_r": 0.1}, shuffle=sh), cfg)
+    assert out["gates"]["G12"]["status"] == "FAIL"
+    only = v.run_shuffle(pdata, make, SPEC, ENG, 1, cfg, "intraday")
+    out = v.evaluate_gates(_R(base={"n": 250, "net": real, "exp_r": 0.1}, shuffle=only), cfg)
+    assert out["gates"]["G12"]["status"] == "PASS"
+    with pytest.raises(ValueError):
+        v.run_shuffle(pdata, make, SPEC, ENG, 1, cfg, "weekly")
+
+
+def test_g13_noise_runs_seeds_and_survives_on_a_robust_edge():
+    cfg = cfg_2019()
+    pdata = v.load_period("nq", "validation", cfg, ENG, LOADER)
+    nz = v.run_noise(pdata, lambda ov: Edge(**(ov or {})), SPEC, ENG, 1, cfg)
+    assert len(nz["nets"]) == 20 and len(set(nz["nets"])) > 1
+    assert nz["median"] > 0
+    again = v.run_noise(pdata, lambda ov: Edge(**(ov or {})), SPEC, ENG, 1, cfg)
+    assert again["nets"] == nz["nets"]                       # seeds reproducible
+
+
+def test_walk_forward_reports_the_grid_pbo():
+    cfg = cfg_2019()
+    cfg["periods"]["development"] = {"start": "2010-01-01", "end": "2014-12-31"}
+    dates = pd.DatetimeIndex([d for y in range(2010, 2015)
+                              for d in pd.bdate_range(f"{y}-03-01", periods=12)])
+    dev = v.load_period("nq", "development", cfg, ENG, lambda m, s, e, h: (synth(dates), None))
+    wf = v.run_walk_forward({"side": ["sell", "buy"]}, dev,
+                            lambda ov: GridStrat(**(ov or {})), SPEC, ENG, 1, cfg)
+    pb = wf["pbo"]
+    assert pb["n_variants"] == 2 and pb["n_obs"] == 48 and 0.0 <= pb["pbo"] <= 1.0
+    assert pb["pbo"] == 0.0                                  # buy always wins in and out of sample
+    one =v.run_walk_forward({"side": ["buy"]}, dev, lambda ov: GridStrat(**(ov or {})),
+                             SPEC, ENG, 1, cfg)
+    assert one["pbo"] is None
+
+
+def test_registry_shuffle_mode_and_ancestors(tmp_path):
+    reg = tmp_path / "reg.csv"
+    old = v.REG_FIELDS[:v.REG_FIELDS.index("ancestors")]
+    with open(reg, "w", newline="", encoding="utf-8") as f:
+        import csv as _csv
+        w = _csv.writer(f)
+        w.writerow(old)
+        w.writerow(["old-1.0.0"] + [""] * (len(old) - 1))
+    sid = v.register(Edge(), "x", "h", ["nq"], SENS, path=reg, ancestors=["search", ""],
+                     shuffle_mode="sessions")
+    e = v.lookup(sid, reg)
+    assert (e["ancestors"], e["shuffle_mode"]) == ("search", "sessions")
+    assert v.lookup("old-1.0.0", reg)["shuffle_mode"] == ""          # old row: blank -> intraday
+    with pytest.raises(v.RegistryError):
+        v.register(GridStrat(), "x", "h", ["nq"], {}, path=reg, shuffle_mode="weekly")
+
+
+def test_round2_end_to_end_report_journal_and_exam_look(tmp_path, reg):
+    sid = v.register(Edge(), "x", "synthetic hypothesis", ["nq"], SENS, path=reg,
+                     shuffle_mode="both")
+    entry = v.lookup(sid, reg)
+    R = run_validate(entry, lambda ov: Edge(**(ov or {})), tmp_path)
+    assert R["shuffle"]["mode"] == "both" and R["gates"]["G11"]["status"] == "N/A"
+    assert R["gates"]["G12"]["status"] == "FAIL"                  # sessions shuffle keeps a daily edge
+    assert R["dsr"]["reason"].startswith("Sharpe undefined")      # +$10 every day exactly
+    runs, rep = tmp_path / "runs.csv", tmp_path / "reports"
+    p = v.write_outputs(R, cfg_2019(), rep, runs)
+    row = pd.read_csv(runs, dtype=str, keep_default_na=False).iloc[0]
+    assert (row.G10, row.G11, row.G12, row.validator_version) == ("FAIL", "N/A", "FAIL", "1.2.0")
+    assert row.shuffle_mode == "both" and row.shuffle_net_p95.startswith("intraday:")
+    assert row.noise_net_median != "" and row.trials_raw == "1"
+    text = p.read_text(encoding="utf-8")
+    for needle in ("G10 deflated Sharpe", "## G10 deflated Sharpe ratio", "## G11 probability",
+                   "## G12 shuffled data (mode both)", "| sessions |", "## G13 price noise"):
+        assert needle in text
+    L = R["ledger"]
+    look = L.rows()
+    assert len(look) == 1 and look[0]["exam_look"] == "True" and look[0]["family"] == "edge"
+    assert look[0]["trial_id"] == row.validation_id and len(L.load_daily(look[0])) == 250
+    # the next exam of the family counts the first one
+    R2 = run_validate(entry, lambda ov: Edge(**(ov or {})), tmp_path)
+    assert R2["dsr"]["n_raw"] == 2

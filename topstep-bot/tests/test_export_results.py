@@ -378,3 +378,31 @@ def test_hook_survives_missing_exporter_module(monkeypatch, capsys):
     monkeypatch.setattr(builtins, "__import__", no_openpyxl)
     assert workbook_hook.refresh_workbook() == 1
     assert "WARNING" in capsys.readouterr().err
+
+
+def test_grid_pbo_block_summary_column_and_round2_validation_columns(root):
+    write_csv(root / "results" / "grid" / "foo" / "20260102-000000" / "pbo.csv",
+              [{"market": "es", "n_combos": "2", "n_days": "500", "blocks": "16", "pbo": "0.30",
+                "slope": "-0.5", "intercept": "0.0", "logit_median": "-0.2", "note": ""},
+               {"market": "nq", "n_combos": "1", "n_days": "500", "blocks": "16", "pbo": "",
+                "slope": "", "intercept": "", "logit_median": "", "note": "PBO needs N >= 2"}])
+    rows = [{**r, "G10": "FAIL", "G11": "N/A", "G12": "PASS", "G13": "FAIL", "dsr_prob": "0.4",
+             "trials_raw": "7", "pbo": ""} for r in VAL]
+    write_csv(root / "journal" / "validation_runs.csv", rows)
+    wb = export(root)
+    ws = wb["foo grid"]
+    col_a = [ws.cell(r, 1).value for r in range(1, ws.max_row + 1)]
+    assert any(isinstance(x, str) and x.startswith("Probability of backtest overfitting") for x in col_a)
+    row = summary_row(wb, "foo")
+    s = wb["Summary"]
+    assert s.cell(12, 18).value == "Dev PBO (worst market)"
+    r = next(i for i in range(13, s.max_row + 1) if s.cell(i, 1).value == "foo")
+    f = s.cell(r, 18).value
+    assert f.startswith("=MAX('foo grid'!$") and evaluate(wb, f) == pytest.approx(0.30)
+    assert summary_row(wb, "ctl")["Combinations or runs"].startswith("=COUNTIF(")
+    assert s.cell(next(i for i in range(13, s.max_row + 1) if s.cell(i, 1).value == "ctl"), 18).value == "n/a"
+    h = headers(wb["Validation exam"])
+    for name in ("G10", "G11", "G12", "G13", "Deflated Sharpe prob. (G10)", "Trials counted (raw)",
+                 "PBO, dev grid (G11)"):
+        assert name in h
+    assert row["Hypothesis"] == ex.NO_NOTES

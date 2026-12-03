@@ -378,8 +378,21 @@ def report(res: dict, cnt: dict, vd: tuple) -> str:
     return "\n".join(L)
 
 
+def record_trials(ledger, run_id: str, sessions: pd.DataFrame, base: dict, commit: str) -> None:
+    """One trial per (market, variant, cap) at base costs, with its daily net
+    over the common sample (sessions.csv columns <V>_C<cap>_net_base)."""
+    for (m, v, c), s in base.items():
+        rows = sessions[sessions["market"] == m]
+        daily = pd.DataFrame({"session_date": pd.to_datetime(rows["session_date"]).to_numpy(),
+                              "net_pnl": rows[f"{v}_C{c}_net_base"].astype(float).to_numpy()})
+        ledger.record(trial_id=f"{run_id}_{v}_C{c}_{m}", script="research/precheck_vm_idx.py",
+                      family="vm_idx", variant=f"{v}_C{c}", params={"variant": v, "cap": int(c)},
+                      market=m, daily=daily, n_trades=s["held"], code_commit=commit)
+
+
 def run(start: str = DEV_START, end: str = DEV_END, journal: Path | None = JOURNAL,
-        out_root: Path | None = None) -> dict:
+        out_root: Path | None = None, ledger=None) -> dict:
+    """ledger: trials.Ledger; None -> the repo ledger when `journal` is set."""
     check_dates(start, end)
     now = datetime.now(timezone.utc)
     run_id = f"{now:%Y%m%d-%H%M%S}_vm_idx"
@@ -428,6 +441,9 @@ def run(start: str = DEV_START, end: str = DEV_END, journal: Path | None = JOURN
                          "verdict": vd[0],
                          "code_commit": commit + ("-dirty" if dirty else "")}
                         for (m, v, c), s in base.items()], journal)
+        from research import trials
+        record_trials(ledger or trials.Ledger.at(bt.ROOT), run_id, pd.concat(sess), base,
+                      commit + ("-dirty" if dirty else ""))
     return {"run_id": run_id, "out": out, "res": res, "counters": cnt,
             "verdict": vd, "report": txt}
 

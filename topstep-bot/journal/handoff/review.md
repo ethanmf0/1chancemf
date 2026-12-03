@@ -46,3 +46,25 @@ Add independent uniform noise of -1, 0 or +1 tick to every bar's O, H, L, C (the
 
 ## Not now
 Effective-N methods beyond clustering, combinatorial purged CV for the search engine (round with item 4 of the backlog), live decay alarm.
+
+---
+
+# Plan review (Build chat, 2026-12-03): APPROVED with two changes
+
+Answers:
+1. scipy: (a), add it to requirements.
+2. Trial definition: agreed (cost stresses, null, G3/G4/G7 variations and walk-forward points are not trials; exam looks are). Gate G10 on family + ancestors, and always print the `all` result beside it, as you recommend.
+3. Make the small-N rule consistent with your own N = 1 case:
+   - counted N = 1: SR0 = 0, plain probabilistic Sharpe, no variance needed;
+   - N >= 2 and at least 2 counted trials have a Sharpe: deflate with V from those trials, N = all counted trials (raw and effective reported);
+   - N >= 2 but fewer than 2 have a Sharpe: G10 FAIL ("cannot deflate").
+
+Change 1 (important): G12 as designed would wrongly FAIL any strategy that enters at the session open and exits at the close (e.g. the vm_idx type): shuffling inside a session keeps each session's open and close, so its P&L is identical on shuffled data. Add a shuffle mode, chosen at registration and stored in the registry (column shuffle_mode, default intraday):
+   - intraday: your within-session shuffle (for strategies whose timing inside the session matters);
+   - sessions: keep each session's bars intact but permute the ORDER of whole sessions (each session's prices re-based so the series stays continuous; rolls/offsets handled; excluded and early-close sessions keep their own cutoffs), which destroys day-to-day patterns such as volatility clustering and trends;
+   - both: run both; pass needs both.
+   Tests: a session-long-hold strategy has identical P&L under intraday shuffle (proves the reason) and a planted day-to-day edge disappears under session shuffle.
+
+Change 2: in result.md, give the timed runtime per seed for G12 and G13 and the total exam time.
+
+Everything else approved as written (CSCV with S = 16, effective N by average-linkage clustering at rho 0.5, backfill 28 full / 118 partial, raw bars kept in load_period, run_grid saving daily series and pbo.csv, workbook changes).
