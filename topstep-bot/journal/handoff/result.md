@@ -1,140 +1,90 @@
-# Result: eu_open pre-check (gross event study, not a strategy)
+# Result: extra validation gates, round 1 (G7 delay, G8 concentration, G9 bootstrap CI, regime report)
 
-Run 2026-12-03, run id 20261203-002406_eu_open. Development sessions only
-(2010-06-07 to 2018-12-31). No strategy, no grid, no registration, no
-validation, nothing pushed. Full test suite: 301 passed (16 new).
+Brief and plan approval: journal/handoff/review.md (2026-12-03). Plan: journal/handoff/plan.md. Built as approved. Validator 1.0.0 -> 1.1.0.
 
-## Verdict
+## Files changed
 
-**INCONCLUSIVE.** Neither the pass bar nor a kill condition is met.
+| File | Why |
+|---|---|
+| research/delay.py (new) | `DelayedSignals(inner, bars)`: returns each inner signal `bars` bars later, so a signal at bar k fills at the open of bar k+1+bars. Stop/target ticks unchanged. Session starts are forwarded; signals still queued at a session start are dropped and counted (`dropped`, `dropped_total()`). The inner strategy sees the real, lagging position. |
+| research/validation.py | `run_delay` (G7), `concentration` (G8), `daily_ci` (G9), `session_closes` / `session_vol` / `vol_buckets` / `regime_breakdown` (report), gates G7-G9 in `evaluate_gates`, verdict needs G1-G9 PASS/N/A, report sections (`render_new_gates`), 9 new CSV columns, VERSION 1.1.0. |
+| config/validation.yaml | `g7_delay_bars: 1`, `g8: {drop_best_trades_share: 0.05}`, `g9: {resamples: 10000, ci: 0.90}`, `regime: {vol_lookback_sessions: 20, buckets: 3}`, with comments. The G9 comment says "moving-block bootstrap", not stationary. |
+| tests/test_delay.py (new) | wrapper tests |
+| tests/test_validation.py | new gate, regime, verdict and migration tests, plus three changes to existing tests (below) |
 
-- Pass needs Q2 on one market with mean gross >= 10 ticks (ES) or >= 13 ticks
-  (NQ), t >= 2 and >= 6 of 9 positive years. Q2 has t and years (ES t 5.35,
-  NQ t 4.49, 8 of 9 positive years each) but not the size: ES 4.12 ticks
-  (needs 10), NQ 8.42 ticks (needs 13).
-- Kill needs all four cells <= 4 ticks (Q2 ES 4.12 and Q2 NQ 8.42 are above)
-  or Q2 t < 1 on both markets (both are above 4). Neither holds.
+Not touched: backtester, topstep_sim, live/, strategies/, other configs. journal/validation_runs.csv has no new rows.
 
-As the brief says: inconclusive, reported as such, no new variations.
+## Implementation notes
 
-In plain words: there IS a gross effect, the first one in this project that
-is clearly non-zero (t between 4 and 5.4 in all four cells, positive in 8 or 9
-of 9 years), and the Q2 volatility filter roughly doubles it. But it is
-small against micro costs: at the reference 2 ticks per side (4 round trip)
-plus fees, Q1 is negative on both markets (ES -3.12, NQ -2.49 ticks per trade)
-and Q2 is about break-even on ES (-0.86) and slightly positive on NQ (+1.98
-ticks, about $1 per micro per trade).
+- G7: the delayed run uses the same data, contract and costs (1 tick/side). The gate detail shows delayed net, trades and expectancy R beside the base run. The report also shows dropped signals.
+- G8: k = ceil(0.05 x n), with float error guarded (100 trades give 5, 101 give 6). Best year = highest net $ (first on ties). With only one year of trades, removing it leaves $0, so G8 fails.
+- G9: daily net of every validation session (no-trade days = $0), scaled to `contracts`. It uses `ts.make_paths` (moving-block, block 5, `bootstrap_seed`), 10,000 resamples as long as the series, and the 5th/95th percentiles of the mean.
+- Regime: the daily close is the close of the last bar that opens before the session cutoff (15:00 CT, or the early-close cutoff). The return re-expresses the previous close in today's contract via `adj_offset`, so rolls are not counted as moves. Day D's vol = std of the returns of sessions D-20..D-1 (20 returns need 21 closes). Cut points = quantiles over the validation days. A day's vol value never uses future bars; the cut points do span the whole period (report only, as the brief says).
 
-## Summary per rule and market (ticks of 0.25; costs reported, not in the rules)
+## Changes to existing tests (approved; each test keeps its meaning)
 
-| rule | market | n | mean | median | sd | t | hit | pos. years | net @2 RT | net @4 RT | mean gross $/micro |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Q1 | ES (MES) | 2,186 | 1.86 | 1.00 | 18.15 | 4.79 | 51.6% | 8/9 | -1.12 | -3.12 | $2.32 |
-| Q1 | NQ (MNQ) | 2,159 | 3.95 | 2.00 | 45.14 | 4.06 | 53.4% | 9/9 | -0.49 | -2.49 | $1.97 |
-| Q2 | ES (MES) | 974 | 4.12 | 2.00 | 24.02 | 5.35 | 55.2% | 8/9 | 1.14 | -0.86 | $5.15 |
-| Q2 | NQ (MNQ) | 1,002 | 8.42 | 4.00 | 59.31 | 4.49 | 55.9% | 8/9 | 3.98 | 1.98 | $4.21 |
+1. `_R()` fixture: added passing `delay`, `conc`, `ci` inputs. All existing assertions are unchanged.
+2. `test_journal_header_migration_keeps_old_rows`: the "old header" is now cut at `strat_daily_std` instead of `RUN_FIELDS[:-6]`. The meaning is the same (the header before the variance columns), and it stays correct now that 9 columns are appended.
+3. `test_advisory_other_market_is_reported_and_not_a_gate` (not listed in the plan, found while running the suite): it asserted `"G7" not in R["gates"]`, meaning "the advisory run adds no gate". G7 is now a real gate, so that line had to change. It now asserts that the gates are exactly G0-G9 AND that a run without the advisory gives identical gates and verdict. This is stronger than the old check, not weaker.
 
-Fees in ticks (round trip): MES 0.976, MNQ 2.44. Net = gross - slippage round
-trip - fee. "@4 RT" is the reference (2 ticks per side overnight).
+## Tests
 
-## Yearly mean gross (ticks; 2010 is June-December only)
+`python -m pytest -q`: **315 passed** (36.7 s).
 
-| rule | market | 2010 | 2011 | 2012 | 2013 | 2014 | 2015 | 2016 | 2017 | 2018 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Q1 | ES | -0.04 | 1.51 | 1.28 | 1.40 | 1.83 | 4.00 | 1.94 | 0.78 | 3.18 |
-| Q1 | NQ | 0.01 | 2.69 | 2.19 | 2.07 | 3.95 | 9.19 | 3.97 | 2.03 | 7.49 |
-| Q2 | ES | -2.38 | 1.79 | 2.26 | 2.83 | 3.44 | 8.56 | 4.06 | 1.55 | 7.93 |
-| Q2 | NQ | -3.20 | 4.18 | 2.24 | 3.63 | 5.48 | 18.24 | 9.31 | 3.86 | 18.86 |
+New tests cover:
+- Delay: a signal at bar 2 fills at bar 4 instead of 3, and a flat at bar 5 exits at bar 7 instead of 6. Exact prices are checked, and stop/target sit at the same tick distance from the fill. A 2-bar delay works. A signal on the last bar is dropped, counted and not carried into the next session, across 3 sessions. Every signal comes out once, as the same object and in order, or is counted as dropped (sent = released + dropped). Bad `bars` values are rejected.
+- G8: rounding at n = 1, 20, 100, 101, 119, 121. One pass case, a fail on (a) only, a fail on (b) only, and a one-year fail.
+- G9: a positive series passes (interval inside 9-11). A zero-mean series fails. The same seed gives an identical interval and a different seed a different one. Contracts scale the interval linearly. The interval equals the 5th/95th percentile computed directly.
+- Verdict: each of G7, G8, G9 failing on its own (including exactly 0 and missing inputs) makes the overall verdict FAIL.
+- Regime: a hand-made close series gives the exact rolling std. Changing a future close leaves vol unchanged up to and including that day. A roll with offsets gives zero returns, not a jump. Cut points and buckets are checked on [0..6] (a vol equal to a cut point goes to the lower bucket) and NaN gives "unknown". On real `prepare()` output, the close is the 14:59 bar. Changing every bar from day 30 on leaves vol for days 0-30, and buckets against fixed cut points, unchanged.
+- End to end on the planted Edge: G7 FAILs with net equal to the hand-computed 10:01-open to 10:03-open P&L. G8 = (k 13, $2,370, best year 2019, $0) FAIL. G9 interval [10, 10] PASS. The regime tables, CSV columns, validator_version 1.1.0 and report sections are all checked.
+- Migration 1.0.0 -> 1.1.0: the old row keeps every value, including its verdict, and the 9 new columns are blank.
 
-The only negative year is the partial 2010 (Q2 ES and NQ; Q1 ES -0.04). The
-size varies a lot: 2015 and 2018 (the two volatile years) are 2-4 times the
-others, so the mean leans on the volatile years.
+## Real-data check: dummy-2.0.0 on nq, `--no-write` (no CSV row, not a recorded family look)
 
-## Session counters
+Run in-process with the default config (100 null seeds, 1,000 bootstrap paths, 10 micros), same as the CLI with `--no-write`. **Runtime 68 s**, against 57-66 s for the six 1.0.0 runs in validation_runs.csv. Verdict FAIL, as expected for the control.
 
-| | ES | NQ |
+| Gate | Result | Numbers |
 |---|---|---|
-| total sessions | 2,199 | 2,199 |
-| excluded | 7 | 7 |
-| missing entry bar (none 22:30..22:34) | 6 | 23 |
-| missing exit bar (none 02:30..02:34) | 0 | 1 |
-| run of > 15 missing minutes | 0 | 9 |
-| Q1 traded | 2,186 | 2,159 |
-| entry used a later bar than 22:30 | 16 | 251 |
-| exit used a later bar than 02:30 | 3 | 6 |
-| Q2: fewer than 60 prior V values | 60 | 58 |
-| Q2: no V_D (fewer than 2 evening bars) | 0 | 0 |
-| Q2: filter off (V_D <= median) | 1,152 | 1,099 |
-| Q2 traded | 974 | 1,002 |
+| G7 delay | FAIL | net $-33,304 with signals 1 bar(s) late (1304 trades, -0.128R; base $-38,142, 1303 trades) |
+| G8 concentration | FAIL | net $-63,736 without best 66 trades (5%); $-35,241 without best year 2021 |
+| G9 bootstrap CI | FAIL | mean daily net $-37.50, 90% CI [$-52.64, $-21.89] (moving-block, block 5) |
 
-The approved entry rule (first bar 22:30..22:34) kept 251 NQ sessions that
-the exact-22:30 rule would have dropped.
+G7 delay (every signal 1 bar late, normal costs):
 
-## Context (my addition, not a criterion)
+| run | trades | net $ | expectancy R |
+|---|---:|---:|---:|
+| base | 1303 | -38,142 | -0.146 |
+| delayed | 1304 | -33,304 | -0.128 |
 
-Long-only results in a bull market need a baseline. Over the development
-period the back-adjusted price rose about 2.94 ticks per session on ES and
-8.25 on NQ (whole sessions, all 23 hours). Q1 earns 1.86 (ES) and 3.95 (NQ)
-ticks in 4 of those hours: about 63% and 48% of the whole-session drift.
-That is the paper's direction (a disproportionate share of the return around
-the European open), but not "the whole average return". This is a rough
-comparison (first and last bar of the period), not a test.
+Signals dropped at session ends: 1. The extra delayed trade is the expected lagging-position effect: the inner strategy saw itself flat one bar longer.
 
-## Files
+G8: net without the best 66 of 1303 trades: $-63,736 (those trades made $25,595). Best year 2021 ($-2,901); net without it: $-35,241.
 
-- research/precheck_eu_open.py (new): standalone script; loads data only
-  through bt.load_market (never *_holdout); refuses dates outside
-  2010-06-07..2018-12-31 before reading anything.
-- tests/test_precheck_eu_open.py (new, 16 tests).
-- .gitignore: `~$*` (Excel lock files), in the same commit as the script.
-- journal/precheck_runs.csv (new): 4 rows (Q1/Q2 x ES/NQ), family eu_open,
-  2 variations, verdict INCONCLUSIVE, with run_utc and code_commit.
-- Output (gitignored): results/precheck/eu_open/20261203-002406_eu_open/
-  summary.csv, yearly.csv, trades.csv, report.txt.
-- Not touched: journal/strategy_results.xlsx, backtester, simulator,
-  validation, live code, config.
+G9: moving-block bootstrap, block 5, seed 1, 10,000 resamples of 1017 sessions. Mean daily net $-37.50; 90% interval [$-52.64, $-21.89].
 
-## Tests (tests/test_precheck_eu_open.py)
+Regime breakdown (report only):
 
-- test_window_crosses_midnight_and_gross_ticks
-- test_monday_session_uses_sunday_2230
-- test_missing_exact_bars_use_the_next_bar_within_5_minutes (counted as later bars)
-- test_no_entry_or_exit_bar_within_5_minutes_is_skipped_and_counted (22:35 is too late)
-- test_gap_rule_skips_only_runs_longer_than_15_minutes (15 kept, 16 skipped,
-  many short quiet runs kept)
-- test_excluded_sessions_are_skipped_and_counted
-- test_v_d_uses_only_bars_1700_to_2229
-- test_v_d_with_a_quiet_minute_uses_consecutive_bars_present
-- test_trailing_median_uses_only_the_previous_60_and_is_strict (V_D not in
-  its own median; equal does not trade; fewer than 60 does not trade)
-- test_sessions_skipped_for_entry_or_exit_still_count_toward_the_median
-- test_date_guard_refuses_2019_and_pre_2010 (no file read)
-- test_the_loader_never_opens_holdout_files
-- test_fee_ticks_for_micros_and_net (MES 0.976, MNQ 2.44; net at 2 and 4)
-- test_stats_by_hand
-- test_verdict_pass_kill_and_inconclusive (PASS, both KILL branches, two
-  INCONCLUSIVE cases)
-- test_journal_rows
+| year | days | trades | net $ | expectancy R |
+|---|---:|---:|---:|---:|
+| 2019 | 251 | 292 | -10,657 | -0.182 |
+| 2020 | 252 | 335 | -14,322 | -0.214 |
+| 2021 | 258 | 330 | -2,901 | -0.044 |
+| 2022 | 256 | 346 | -10,261 | -0.148 |
 
-Full suite: 301 passed.
+Volatility: 20-session annualised, cut points 16.6%, 27.0%.
 
-## Known limits
+| vol bucket | vol range | days | trades | net $ | expectancy R |
+|---|---|---:|---:|---:|---:|
+| 1 of 3 | 6.5% - 16.6% | 339 | 425 | -6,725 | -0.079 |
+| 2 of 3 | 16.6% - 27.0% | 339 | 417 | -20,557 | -0.246 |
+| 3 of 3 | 27.1% - 94.8% | 339 | 461 | -10,859 | -0.118 |
 
-- Fixed CT clock: for about 3 weeks a year US and EU daylight saving differ,
-  and the window is one hour off the EU open. A DST-aligned window would be a
-  third variation (not approved, not run).
-- Q1 was expected to be small (2-3 ticks): it is 1.86 (ES) and 3.95 (NQ).
-- Q2's filter (evening 17:00-22:29 realised volatility above its 60-session
-  median) is our version of the paper's claim, not its definition.
-- The data overlaps the paper's (2004-2018), so this confirms rather than
-  tests it; 2019-2022 stays the fresh test.
-- Bug found and fixed while testing (before the run): the minute timestamps
-  were first computed with a unit assumption; they now use a Timedelta
-  division, and the gap test proves the 15/16-minute boundary.
+On real data, every validation day has a vol bucket: the 60-day warm-up is enough, so there is no "unknown" row. The vol range is plausible for NQ (the 2020 crash is at the top). Rolls and early-close days ran without errors.
 
-## Engine note (from the plan, unchanged)
+## Next (round 2, not built)
 
-A later eu_open strategy can enter through the normal engine: it signals at
-the 22:29 close and fills at the next bar open; the exit is a flat signal at
-the 02:29 close. Inside the window, gaps over 15 minutes occur on 0 ES and 9
-NQ sessions (the engine would cancel those entries).
+- Shuffled-data test
+- +-1 tick price noise test
+- Deflated Sharpe / idea count
+- Probability of backtest overfitting (PBO) for grids

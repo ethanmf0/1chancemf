@@ -1,151 +1,100 @@
-# Plan: research/precheck_eu_open.py (eu_open gross pre-check)
+# Plan: extra validation gates, round 1 (G7 delay, G8 concentration, G9 bootstrap CI, regime report)
 
-Status: PLAN ONLY, nothing built. Waiting for approval and answers to the
-questions in section 6. Brief: journal/handoff/review.md (2026-12-03).
-A standalone event study: not a Strategy, no run_grid, no backtester run, no
-changes to the backtester, simulator, validation or live code.
+Brief: journal/handoff/review.md (2026-12-03). Validator 1.0.0 -> 1.1.0.
 
-## 1. What I checked in the data first (dev period, both markets)
+## Files
 
-These numbers change what the rules do, so they come before the build:
+| File | Change |
+|---|---|
+| research/delay.py (new) | `DelayedSignals(inner, bars=1)` wrapper Strategy |
+| research/validation.py | G7/G8/G9 runners, regime breakdown, gates, verdict, report, CSV columns, VERSION 1.1.0 |
+| config/validation.yaml | `g7_delay_bars`, `g8`, `g9`, `regime` under `gates`, with comments |
+| tests/test_delay.py (new) | wrapper tests |
+| tests/test_validation.py | new gate/regime/verdict/migration tests; two existing fixtures extended (see "Existing tests") |
 
-- Bars exist only for minutes with trades. Overnight, especially on NQ, many
-  minutes have no bar. That is not missing data; it is a quiet minute.
-- Window 22:30 (D-1) to 02:30 (D) has 240 one-minute slots:
-  - ES: median 238 bars present; 674 of 2,186 sessions (31%) miss more than 5.
-  - NQ: median 209 bars present; 1,758 of 2,186 sessions (80%) miss more than 5.
-  The brief's "more than 5 missing bars: skip" would therefore drop most NQ
-  sessions and keep the busy nights, which overlaps with what the Q2
-  volatility filter selects. See question 1.
-- Longest run of missing minutes inside the window: ES at most 8 (never over
-  15); NQ over 15 on only 13 sessions (max 31).
-- Exact 22:30 bar missing: ES 16 sessions, NQ 274. A bar between 22:30 and
-  22:35 exists on 2,186 (ES) and 2,178 (NQ) sessions. Exact 02:30 bar
-  missing: ES 3, NQ 10. See question 2.
-- Monday sessions: the 22:30 bar is on Sunday (432 ES Monday sessions
-  checked), as the brief says.
-- No session has more than one adj_offset value, so inside one session the
-  point-in-time adjusted price equals the raw price. Entry, exit and V_D all
-  sit inside one session, so they are computed on that session's prices
-  (point-in-time adjusted = raw). No roll can fall inside the window.
-- Excluded sessions in the dev period: 7 per market.
+Not touched: backtester, topstep_sim, live/, strategies/, risk/topstep configs.
 
-Engine note (asked for in the brief): nothing blocks a later eu_open strategy
-from entering at 22:30 through the normal engine. entry_allowed only needs
-t < cutoff (15:00 of D) and no gap over 15 minutes before the fill bar: inside
-the window that gap never happens on ES and on 13 NQ sessions only. One thing
-to know: the engine fills at the NEXT bar's open, so a strategy has to signal
-on the 22:29 bar close to fill at 22:30 (and the 22:29 bar has to exist; with
-quiet minutes it may not). The exit at 02:30 would be a flat signal at the
-02:29 close, filled at the next bar open. That is a strategy design point for
-later, not an engine change.
+## G7 delay (research/delay.py)
 
-## 2. Script: research/precheck_eu_open.py
+- `DelayedSignals(inner, bars=1)` is a Strategy. Each `on_bar` calls `inner.on_bar(ctx)` with the real, unchanged ctx, pushes the result (signal or None) into a FIFO of length `bars`, and returns the item that falls out. A signal from bar k is therefore returned at bar k+1 and the engine fills it at the open of bar k+2. Flats go through the same queue.
+- Stop/target ticks are passed through unchanged (the engine measures them from the actual fill).
+- `on_session_start` forwards to the inner strategy, then clears the queue. Signals still queued (sent on the last `bars` bars of a session) are dropped and counted in `dropped`. `dropped_total()` also counts what is left after the final session. Delayed entries that land at/after the cutoff are cancelled by the engine exactly as in the base run.
+- The inner strategy sees the REAL position, which now lags its own request by one bar. Example: it asks to buy at bar k, and at k+1 it still sees itself flat. If it asks again, the engine ignores the second buy (already in a position) unless the first trade has closed by then. That is how a late-executing bot would behave, so I keep it rather than faking a position for the inner strategy. The wrapper itself never loses or duplicates a signal: each inner signal is returned exactly once or counted as dropped.
+- `name`, `version` = the inner's; `params()` = inner params + `delay_bars`.
+- validation.py: `run_delay(pdata, make, spec, eng, contracts, cfg)` runs `DelayedSignals(make(None), cfg g7_delay_bars)` at normal costs on the validation period. Gate G7: delayed net > 0. Report: delayed net, trades, expectancy R next to the base run, and dropped signal count.
 
-`python -m research.precheck_eu_open [--start 2010-06-07 --end 2018-12-31]`
+## G8 concentration
 
-- Loads data/processed/{es,nq}_1m_front.parquet and {es,nq}_sessions.parquet
-  only (never *_holdout). Refuses an end after 2018-12-31 or a start before
-  2010-06-07 before opening any file. Drops excluded sessions (counted).
-- Per session D (Globex session date): entry = open of the 22:30 CT bar on
-  the previous calendar day (Sunday for Monday), exit = open of the 02:30 CT
-  bar on day D. Gross ticks = (exit - entry) / 0.25.
-- Skip rules (counted separately): missing entry bar, missing exit bar, too
-  many missing bars (rule per question 1).
-- V_D = sqrt(sum of squared log returns of consecutive bar closes, for bars
-  with time 17:00..22:29 CT on day D-1). Consecutive = consecutive bars
-  present (a quiet minute makes one return span two minutes). V_D needs at
-  least 2 bars, else V_D is missing.
-- Q1: every valid session (entry, exit and gap rules pass).
-- Q2: Q1 sessions where V_D > median(V of the previous 60 sessions with a
-  V value), strictly greater; V_D itself is not in the median. Fewer than 60
-  prior V values: no trade (counted). "Previous sessions with a V value"
-  include sessions skipped for entry/exit reasons, because V_D is known at
-  22:29 whatever happens later (question 3).
-- Costs (reported only): fees MES 1.22 / 1.25 = 0.976 ticks round trip,
-  MNQ 1.22 / 0.50 = 2.44 ticks, both from config/contracts.yaml
-  (fee_per_side x 2 / tick value). Net ticks at 2 and 4 ticks of round-trip
-  slippage. Gross $ per micro = ticks x tick value (MES $1.25, MNQ $0.50).
-- Statistics per rule and market: count, mean, median, sd (sample, ddof=1),
-  t = mean / (sd / sqrt(n)), hit rate (gross > 0), mean gross per year
-  2010..2018 (year of the session date) and the number of positive years,
-  mean net at 2 and 4 ticks round trip, mean gross $ per micro.
-- Session counters per market: total, excluded, missing entry bar, missing
-  exit bar, too many missing bars, Q2: no 60-session history, Q2: filter off,
-  traded (Q1 and Q2).
-- Verdict, fixed before running:
-  PASS if Q2 on at least one market has mean gross >= 2 x reference
-  round-trip cost (ES >= 10, NQ >= 13 ticks), t >= 2 and a positive mean in
-  >= 6 of 9 years. KILL if all four cells have mean gross <= 4 ticks, or Q2
-  has t < 1 on both markets. Otherwise INCONCLUSIVE. (PASS and KILL cannot
-  both hold: each KILL branch makes PASS impossible.) The thresholds 10 and 13
-  are the brief's (2 x (4 slippage + fee) rounded up: ES 2 x 4.976 = 9.95,
-  NQ 2 x 6.44 = 12.88).
-- Output: results/precheck/eu_open/<run_id>/summary.csv, yearly.csv,
-  trades.csv (one row per Q1 session with V_D, the median, the Q2 flag),
-  report.txt. Appends 4 rows (Q1/Q2 x ES/NQ) to journal/precheck_runs.csv:
-  run_id, run_utc, family (eu_open), variation (Q1 / Q2), market, n,
-  mean_gross_ticks, t, positive_years, verdict, code_commit. (run_utc and
-  code_commit added for provenance, like backtest_runs.csv.)
-- The report states that Q2's filter is our version of the paper's claim,
-  not its definition, and lists the known limits (fixed CT clock vs EU
-  daylight saving; Rule 1 expected small).
+`concentration(trades, contracts, share)` on the base validation trades:
+- k = ceil(share x n), computed as `math.ceil(round(share * n, 9))` so 0.05 x 100 gives 5, not 6 through float error. Remove the k trades with the highest net $ (ties make no difference to the sum).
+- Best year = calendar year (by session_date) with the highest net $. Net excluding it = sum of the other years.
+- PASS only if both numbers > 0. No trades: FAIL. Only one year with trades: excluding it leaves $0, so FAIL.
+- Report: n, k, net without the best k, best year and its net, net without the best year.
 
-The code is written as pure functions over a DataFrame (session table,
-window, V_D, rolling median, stats, costs, verdict), so the tests run on
-synthetic bars without the data files.
+## G9 bootstrap confidence interval
 
-## 3. Tests: tests/test_precheck_eu_open.py (synthetic, hand-checkable)
+`daily_ci(daily, contracts, cfg)`:
+- Series = daily net P&L for EVERY validation session (no-trade days count as $0, same as the G5 input), scaled to `contracts`.
+- Index paths from the existing `ts.make_paths(n, resamples, n, block, bootstrap_seed)`: block 5, seed from `defaults.bootstrap_seed`. Note: this is the existing moving-block bootstrap (fixed block length), not a stationary one with random block lengths. The brief says to reuse the existing settings, so I reuse the same function.
+- 10,000 resamples of length n; statistic = mean. Interval = 5th and 95th percentiles (from `ci: 0.90`, two-sided). PASS: lower bound > 0.
+- Memory: about 10,000 x 1,000 int64 indices, roughly 80 MB once. Acceptable; it can be chunked later if needed.
+- Report: mean daily net and the interval.
 
-- Window crosses midnight: entry at 22:30 on D-1, exit at 02:30 on D;
-  Monday uses Sunday 22:30.
-- Gross ticks on a hand-made session.
-- Missing 22:30 bar, missing 02:30 bar, and the missing-bars rule: skipped
-  and counted.
-- V_D on a hand-made series (squared log returns summed by hand); bars after
-  22:29 and before 17:00 are not used.
-- Trailing median: only the previous 60 values (V_D excluded); strict >;
-  equal to the median does not trade; fewer than 60: no trade.
-- Excluded sessions skipped and counted.
-- Date guard: a 2019 end and a pre-2010-06-07 start are refused before any
-  file is read; the loader never builds a *_holdout path (checked with a
-  patched reader).
-- Costs: MES 0.976 and MNQ 2.44 fee ticks; net at 2 and 4 ticks.
-- Statistics: t-stat, hit rate, yearly means and positive-year count by hand.
-- Verdict: a PASS, a KILL (both branches) and an INCONCLUSIVE case.
-- Journal row format (written to a temp path).
+## Regime breakdown (report only)
 
-## 4. Files
+`regime_breakdown(pdata, trades, cfg)`:
+- Daily close per session = close of the last bar that opens before that session's cutoff (15:00 CT, or the early-close cutoff), taken from `prep.arrays["close"]`. These are raw closes plus `prep.offset`, read only. The adj_* arrays are not used because the engine overwrites them during runs.
+- Return for session d: `log(raw_d / (raw_{d-1} + off_{d-1} - off_d))`. The previous close is re-expressed in session d's contract, so a roll is not counted as a move. Nothing after session d's close is used.
+- Volatility of day D = std (ddof=1) of the returns of sessions D-20..D-1. These are known before D's session opens (17:00 CT the evening before). It is shown annualised (x sqrt(252)) for readability. A day with fewer than 20 prior returns is labelled "unknown". The 60-day warm-up gives about 40 sessions, so this should not happen in 2019-2022.
+- Cut points = `np.quantile(vol over the validation days, [1/3, 2/3])`. Bucket low if vol <= q1, mid if <= q2, else high.
+- Caveat: the per-day vol uses no future data, but the cut points are computed over the whole validation period (as the brief says). Changing a future bar can move the cut points, though never a day's vol value. That is fine because this is a report, not a gate. The test therefore checks (a) a day's vol value does not change when future bars change, and (b) bucket assignment against fixed cut points.
+- Tables: per calendar year and per bucket: days, trades, net $, expectancy R. Bucket rows also show the vol range.
 
-New: research/precheck_eu_open.py, tests/test_precheck_eu_open.py,
-journal/precheck_runs.csv (created by the run), journal/handoff/result.md.
-Nothing else changes.
+## Gates, verdict, records
 
-## 5. Not looks
+- `evaluate_gates` adds G7, G8, G9. Verdict: G0 FAIL means INSUFFICIENT EVIDENCE (unchanged). Otherwise PASS only if G1-G9 are all PASS or N/A (only G6 can be N/A). If there are no trades, G7, G8 and G9 FAIL. That case is already caught by G0.
+- `RUN_FIELDS`: append at the END (the migration needs the old header to be a prefix): `G7, G8, G9, delay_net, net_wo_best5pct, net_wo_best_year, best_year, ci_low, ci_high`. Old rows get blanks through the existing `_migrate_header`, and their verdicts are not recomputed.
+- Report: a section per new gate plus the regime tables. Gate names are added to the gate table. `gate_table` (CLI) shows them automatically.
+- VERSION = "1.1.0".
 
-Q1 and Q2 are logged as 2 variations of family eu_open in
-journal/precheck_runs.csv. Nothing is registered; no validation.
+## Config (config/validation.yaml, under gates)
 
-## 6. Questions
+```yaml
+  g7_delay_bars: 1                  # G7: every signal (entries and flats) sent this many bars late; pass if net > 0 at normal costs
+  g8: {drop_best_trades_share: 0.05}  # G8: net > 0 without the best 5% of trades (rounded up) AND without the best calendar year
+  g9: {resamples: 10000, ci: 0.90}    # G9: block bootstrap (defaults.block, defaults.bootstrap_seed) of mean daily net; lower bound of the two-sided CI > 0
+  regime: {vol_lookback_sessions: 20, buckets: 3}   # report only: 20-session realised vol of the 15:00 CT close, terciles over validation days
+```
 
-1. Missing-bars rule. "More than 5 missing one-minute bars between 22:30 and
-   02:30" would skip 31% of ES and 80% of NQ sessions, because quiet minutes
-   have no bar. Options:
-   (a) recommended: skip only if a run of missing minutes inside the window
-       is longer than 15 (the engine's max fill gap): skips 0 ES and 13 NQ
-       sessions;
-   (b) keep "more than 5 missing in total" as written (NQ keeps about 430
-       sessions, mostly busy nights);
-   (c) another threshold.
-2. Missing exact 22:30 / 02:30 bar (ES 16 / 3, NQ 274 / 10 sessions). Keep
-   "skip" as written (my default), or use the first bar within 5 minutes after
-   (22:30..22:35 / 02:30..02:35)? Skipping is simple and the counts are small
-   except NQ entry (12%).
-3. Q2 history: count every session that has a V_D value as "valid" for the
-   60-session median, including sessions skipped for entry/exit reasons (my
-   plan), or only Q1-valid sessions?
-4. journal/precheck_runs.csv: OK to add run_utc and code_commit columns to the
-   ones listed?
+`buckets` is general (quantiles at i/buckets), so 3 gives terciles.
 
-Side note: journal/~$strategy_results.xlsx is an Excel lock file (the workbook
-is open). I will not commit it; you may want it in .gitignore.
+## Tests (synthetic, hand-checkable)
+
+tests/test_delay.py:
+- Signal at bar k: entry fill at the open of bar k+2 (base run: k+1). A flat signal is delayed the same way. stop_price / target_price are the same distance in ticks from the fill.
+- A signal on the last bar of a session is dropped, counted in `dropped`, and not fired in the next session. Every inner signal is either returned once or counted as dropped (no loss, no duplicates).
+- Planted Edge strategy (buys at 09:59, the 10:00 bar rises 5 ticks): delayed, it misses the edge bar, so G7 FAILs. Exact net checked by hand where the synthetic path allows it, otherwise net < 0 and trades = 250.
+
+tests/test_validation.py:
+- G8: a hand-made trade list. n=100 gives k=5, n=101 gives k=6, n=20 gives k=1. Best-year removal. One pass case, one fail on (a) only, one fail on (b) only.
+- G9: constant +$10/day plus small noise passes (interval around 10). A zero-mean noisy series fails. The same seed gives the identical interval; a different seed gives a different one.
+- Regime: the vol value of day D does not change when bars after D's close are changed. A hand-made close series with known returns gives the expected vol. Cut points and bucket assignment are checked on a known array. A roll (offset jump) is not counted as a return.
+- Verdict: `_R()` passing on G0-G9; flipping any one of G7, G8, G9 to failing gives a FAIL verdict.
+- Migration: a 1.0.0-header CSV with an old row keeps all its values (including verdict) and gets blanks for G7..ci_high.
+- End to end: validate() on the planted Edge fills R["delay"], R["conc"], R["ci"], R["regime"], the report sections and the CSV columns.
+
+## Existing tests (extended, not weakened)
+
+1. `_R()` in test_validation.py builds a fake result for `evaluate_gates`. It has no G7-G9 inputs, so `test_gate_thresholds_come_from_config` (expects PASS) would hit a KeyError. I add passing `delay`, `conc` and `ci` entries to `_R()`. All existing assertions stay as they are.
+2. `test_journal_header_migration_keeps_old_rows` builds its "old" header as `RUN_FIELDS[:-6]` (the six variance columns). Once 9 columns are appended, that slice no longer means "the header before the variance columns". I change it to slice at the index of `strat_daily_std`, which keeps the test's meaning, and add a separate 1.0.0 to 1.1.0 migration test.
+3. The planted-edge test keeps its assertions. Its verdict is already FAIL because of G3/G5.
+
+## Runtime
+
+G7 adds one backtest per exam. G9 is about 10k means of ~1,000 days (seconds). The regime report is negligible. Overall about +1 base backtest.
+
+## Questions for approval
+
+1. Real-data proof: I recommend NOT writing new dummy-2.0.0 exam rows. Instead I would run one `--no-write` exam of dummy-2.0.0 on nq to check the new code on real data (rolls, early closes, ~1,000 sessions, G9 memory). It writes no CSV row, so it is not a recorded family look. Alternative: write full runs on nq and es (2 more "dummy" family looks, acceptable per the brief). Which do you want?
+2. Inner strategy sees the real (lagging) position under G7 (see the G7 section). OK, or do you want a virtual position shown to the inner strategy?
+3. G9 uses the existing fixed-block bootstrap, not a stationary bootstrap. OK?

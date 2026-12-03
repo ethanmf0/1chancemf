@@ -34,5 +34,23 @@ gates:
   variance_ratio_warn: [0.80, 1.25]   # warn (not a gate) if null/strategy daily
                                     # P&L std is outside this band
   walk_forward: {train_years: 3, test_years: 1, step_years: 1}
+  # G7 delay: every signal (entries and flats) is sent this many bars later
+  # than the strategy asked; pass if net > 0 at the normal costs.
+  g7_delay_bars: 1
+  # G8 concentration: pass only if net > 0 after removing the best share of
+  # trades by net $ (rounded up to whole trades) AND net > 0 without the
+  # single best calendar year.
+  g8: {drop_best_trades_share: 0.05}
+  # G9 bootstrap CI of the mean daily net P&L (every validation session, $0 on
+  # no-trade days). Moving-block bootstrap, block = defaults.block (5), seed =
+  # defaults.bootstrap_seed; NOT a stationary bootstrap. Pass if the lower
+  # bound of the two-sided `ci` interval (0.90 -> 5th percentile) > 0.
+  g9: {resamples: 10000, ci: 0.90}
+  # Regime breakdown, report only (not a gate): per calendar year and per
+  # volatility bucket. A day's vol = std of the previous N sessions' log
+  # returns of the adjusted close at the session cutoff (15:00 CT, or the
+  # early-close cutoff), known before the day starts. Bucket cut points are
+  # quantiles i/buckets over the validation period's days (3 = terciles).
+  regime: {vol_lookback_sessions: 20, buckets: 3}
 
 family_warn_after_runs: 3

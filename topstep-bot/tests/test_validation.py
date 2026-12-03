@@ -423,7 +423,7 @@ def test_variance_diagnostic_is_in_the_report_and_the_journal_row(tmp_path, reg)
 
 def test_journal_header_migration_keeps_old_rows(tmp_path):
     path = tmp_path / "runs.csv"
-    old = v.RUN_FIELDS[:-6]
+    old = v.RUN_FIELDS[:v.RUN_FIELDS.index("strat_daily_std")]   # header before the variance columns
     with open(path, "w", newline="", encoding="utf-8") as f:
         import csv as _csv
         w = _csv.writer(f)
@@ -536,7 +536,12 @@ def _R(**over):
                   "worst": {"param": "p", "step": -0.2, "net": 800.0},
                   "base_net": 1000.0, "floor": 500.0},
          "null": {"ts_net": [-100.0] * 10, "ts_pass": [5.0] * 10},
-         "ts": {"exp_net": 50.0, "pass_pct": 20.0}, "wf": {"net": 10.0, "n": 5}}
+         "ts": {"exp_net": 50.0, "pass_pct": 20.0}, "wf": {"net": 10.0, "n": 5},
+         # validator 1.1.0 inputs (G7-G9), all passing
+         "delay": {"net": 400.0, "n": 150, "exp_r": 0.05, "bars": 1},
+         "conc": {"n": 150, "k": 8, "share": 0.05, "net_wo_best": 300.0,
+                  "best_year": 2020, "net_wo_best_year": 200.0},
+         "ci": {"mean": 1.0, "low": 0.2, "high": 1.8, "ci": 0.9, "block": 5}}
     R.update(over)
     return R
 
@@ -660,5 +665,220 @@ def test_advisory_other_market_is_reported_and_not_a_gate(tmp_path, reg):
     entry = entry_for(Edge(), reg)
     R = run_validate(entry, lambda ov: Edge(**(ov or {})), tmp_path, other=True)
     assert R["other"]["market"] == "es" and R["other"]["n"] == 250
-    assert "G7" not in R["gates"]
+    # the advisory run adds no gate and changes no gate (G7-G9 are real gates
+    # since validator 1.1.0, so check against a run without the advisory)
+    assert set(R["gates"]) == {f"G{i}" for i in range(10)}
+    R0 = run_validate(entry, lambda ov: Edge(**(ov or {})), tmp_path, other=False)
+    assert R["gates"] == R0["gates"] and R["verdict"] == R0["verdict"]
     assert "Advisory: es" in v.render_report(R, cfg_2019())
+
+
+# ------------------------------------------------------------ validator 1.1.0: G7-G9, regimes
+
+def _trades(nets, years):
+    return pd.DataFrame({"session_date": [pd.Timestamp(f"{y}-06-03") for y in years],
+                         "net_pnl": [float(x) for x in nets]})
+
+
+def test_g8_best_share_rounds_up_to_whole_trades():
+    for n, k in ((100, 5), (101, 6), (20, 1), (1, 1), (119, 6), (121, 7)):
+        c = v.concentration(_trades([1.0] * n, [2019] * n), 1, 0.05)
+        assert c["k"] == k, n
+    assert v.concentration(_trades([], []), 1, 0.05)["k"] == 0
+
+
+def test_g8_removes_best_trades_and_best_year_pass_and_fail():
+    cfg = cfg_2019()
+    # pass: 20 x +10 in 2019, 20 x +10 in 2020 -> k=2; tie on years -> 2019 first
+    c = v.concentration(_trades([10] * 40, [2019] * 20 + [2020] * 20), 2, 0.05)
+    assert (c["k"], c["net_wo_best"]) == (2, 2 * (400 - 20))
+    assert (c["best_year"], c["best_year_net"], c["net_wo_best_year"]) == (2019, 400, 400)
+    assert v.evaluate_gates(_R(conc=c), cfg)["gates"]["G8"]["status"] == "PASS"
+    # fail (a) only: 95 x -1 and 5 x +100 -> without the best 5 trades: -95.
+    # Years: 2019 2x100-30 = 170, 2020 2x100-30 = 170, 2021 100-35 = 65;
+    # best year 2019 (tie -> first), without it 235 > 0
+    nets = [100] * 2 + [-1] * 30 + [100] * 2 + [-1] * 30 + [100] + [-1] * 35
+    years = [2019] * 32 + [2020] * 32 + [2021] * 36
+    c = v.concentration(_trades(nets, years), 1, 0.05)
+    assert (c["k"], c["net_wo_best"], c["best_year"], c["net_wo_best_year"]) == (5, -95, 2019, 235)
+    assert v.evaluate_gates(_R(conc=c), cfg)["gates"]["G8"]["status"] == "FAIL"
+    # fail (b): 2019 40 x +25, 2020 2 x -5 -> k=3: 1000-75-10 = 915; without 2019: -10
+    c = v.concentration(_trades([25] * 40 + [-5] * 2, [2019] * 40 + [2020] * 2), 1, 0.05)
+    assert (c["k"], c["net_wo_best"], c["best_year"], c["net_wo_best_year"]) == (3, 915, 2019, -10)
+    out = v.evaluate_gates(_R(conc=c), cfg)
+    assert out["gates"]["G8"]["status"] == "FAIL" and out["verdict"] == "FAIL"
+    # one year only: removing it leaves 0 -> fail
+    c = v.concentration(_trades([10] * 30, [2019] * 30), 1, 0.05)
+    assert c["net_wo_best_year"] == 0
+    assert v.evaluate_gates(_R(conc=c), cfg)["gates"]["G8"]["status"] == "FAIL"
+
+
+def test_g9_positive_series_passes_zero_mean_fails_and_seed_is_fixed():
+    cfg = cfg_2019()
+    rng = np.random.default_rng(0)
+    pos = 10 + rng.normal(0, 1, 500)
+    a = v.daily_ci(pos, 1, cfg)
+    assert a["resamples"] == 10000 and a["block"] == 5
+    assert 9 < a["low"] < a["mean"] < a["high"] < 11
+    assert v.evaluate_gates(_R(ci=a), cfg)["gates"]["G9"]["status"] == "PASS"
+    noise = rng.normal(0, 10, 500)
+    noise -= noise.mean()
+    z = v.daily_ci(noise, 1, cfg)
+    assert z["low"] < 0 < z["high"]
+    out = v.evaluate_gates(_R(ci=z), cfg)
+    assert out["gates"]["G9"]["status"] == "FAIL" and out["verdict"] == "FAIL"
+    assert v.daily_ci(pos, 1, cfg) == a                       # same seed, same interval
+    c2 = copy.deepcopy(cfg); c2["defaults"]["bootstrap_seed"] = 2
+    assert v.daily_ci(pos, 1, c2)["low"] != a["low"]
+    # contracts scale the interval linearly
+    assert v.daily_ci(pos, 3, cfg)["low"] == pytest.approx(3 * a["low"])
+    # 90% two-sided -> 5th and 95th percentile of the resampled means
+    idx = ts.make_paths(500, 10000, 500, 5, 1)
+    means = pos[idx].mean(axis=1)
+    assert a["low"] == pytest.approx(np.percentile(means, 5))
+    assert a["high"] == pytest.approx(np.percentile(means, 95))
+
+
+def test_one_failing_new_gate_makes_the_verdict_fail():
+    cfg = cfg_2019()
+    assert v.evaluate_gates(_R(), cfg)["verdict"] == "PASS"
+    d, c, ci = _R()["delay"], _R()["conc"], _R()["ci"]
+    for over, gate in ((dict(delay={**d, "net": -1.0}), "G7"),
+                       (dict(delay={**d, "net": 0.0}), "G7"),
+                       (dict(conc={**c, "net_wo_best": -1.0}), "G8"),
+                       (dict(conc={**c, "net_wo_best_year": 0.0}), "G8"),
+                       (dict(ci={**ci, "low": -0.01}), "G9"),
+                       (dict(ci={**ci, "low": 0.0}), "G9"),
+                       (dict(delay=None), "G7"), (dict(ci={**ci, "low": None}), "G9")):
+        out = v.evaluate_gates(_R(**over), cfg)
+        assert out["gates"][gate]["status"] == "FAIL", over
+        assert out["verdict"] == "FAIL", over
+
+
+def test_session_vol_uses_only_past_returns_and_ignores_rolls():
+    closes = np.array([100, 101, 100, 102, 103, 101, 104, 104, 105, 103, 102, 106, 107.0])
+    offs = np.zeros(len(closes))
+    vol = v.session_vol(closes, offs, 3)
+    r = np.log(closes[1:] / closes[:-1])                 # r[i] = return of session i+1
+    assert np.isnan(vol[:4]).all()                       # needs returns of sessions 1..3
+    assert vol[4] == pytest.approx(np.std(r[0:3], ddof=1))
+    assert vol[12] == pytest.approx(np.std(r[8:11], ddof=1))
+    # changing session 10's close changes nothing up to and including day 10
+    c2 = closes.copy(); c2[10] = 150.0
+    v2 = v.session_vol(c2, offs, 3)
+    np.testing.assert_array_equal(v2[:11], vol[:11])
+    assert v2[11] != vol[11]
+    # a roll: the old contract traded 10 below the new one (offset 10 -> 0),
+    # flat prices in each contract give zero returns, not a +10% jump
+    rv = v.session_vol([100, 100, 100, 110, 110, 110, 110], [10, 10, 10, 0, 0, 0, 0], 3)
+    assert np.nanmax(rv) == 0.0
+
+
+def test_vol_buckets_cut_points_and_unknown_days():
+    cuts, b = v.vol_buckets([0, 1, 2, 3, 4, 5, 6, np.nan], 3)
+    assert cuts.tolist() == [2.0, 4.0]
+    assert b.tolist() == [0, 0, 0, 1, 1, 2, 2, -1]     # vol == cut point -> lower bucket
+    cuts, b = v.vol_buckets(np.arange(1.0, 10.0), 3)
+    assert cuts == pytest.approx([1 + 8 / 3, 1 + 16 / 3])
+    assert b.tolist() == [0, 0, 0, 1, 1, 1, 2, 2, 2]
+
+
+def _regime_bars(n_days, bump_day=None):
+    """Bars 14:55-15:04 CT per day; the 14:59 bar's close is the day's close."""
+    rng = np.random.default_rng(3)
+    dates = pd.bdate_range("2019-01-02", periods=n_days)
+    frames = []
+    for i, d in enumerate(dates):
+        t = pd.date_range(f"{d:%Y-%m-%d} 14:55", periods=10, freq="min", tz=CT)
+        o = 100 + rng.normal(0, 1, 10).round(2)
+        c = o + 0.25
+        if bump_day is not None and i >= bump_day:
+            o, c = o + 5 * (i - bump_day + 1), c + 5 * (i - bump_day + 1)
+        frames.append(pd.DataFrame({
+            "ts_utc": t.tz_convert("UTC"), "ts_chicago": t,
+            "session_date": pd.Timestamp(d.date()), "open": o, "high": np.maximum(o, c),
+            "low": np.minimum(o, c), "close": c, "volume": 1, "instrument_id": 1,
+            "is_roll": False, "adj_offset": 0.0, "excluded": False}))
+    return pd.concat(frames, ignore_index=True)
+
+
+def test_session_close_is_the_bar_before_the_cutoff_and_future_bars_do_not_move_vol():
+    b = _regime_bars(40)
+    prep = bt.prepare(b, None, ENG)
+    dates, closes, _ = v.session_closes(prep)
+    first = b[b.session_date == dates[0]]
+    assert closes[0] == first.loc[first.ts_chicago.dt.minute == 59, "close"].item()   # 14:59 bar
+    vol = v.session_vol(*v.session_closes(prep)[1:], 20)
+    b2 = _regime_bars(40, bump_day=30)                  # change every bar from day 30 on
+    vol2 = v.session_vol(*v.session_closes(bt.prepare(b2, None, ENG))[1:], 20)
+    np.testing.assert_array_equal(vol2[:31], vol[:31])  # day 30's vol uses days <= 29
+    assert not np.allclose(vol2[31:], vol[31:])
+    # buckets against FIXED cut points are therefore unchanged too
+    cuts = np.quantile(vol[20:], [1 / 3, 2 / 3])
+    np.testing.assert_array_equal(np.searchsorted(cuts, vol[20:31]),
+                                  np.searchsorted(cuts, vol2[20:31]))
+
+
+def test_new_gates_end_to_end_report_and_journal(tmp_path, reg):
+    entry = entry_for(Edge(), reg)
+    R = run_validate(entry, lambda ov: Edge(**(ov or {})), tmp_path)
+    # G7: signal at 09:59 now fills at the 10:01 open; Edge sees its position
+    # at 10:01 and sends flat, filled at the 10:03 open (missing the 10:00 edge)
+    exp = 0.0
+    for _, day in BARS.groupby("session_date"):
+        op = day.set_index(day.ts_chicago.dt.strftime("%H:%M"))["open"]
+        exp += ((op["10:03"] - 0.25) - (op["10:01"] + 0.25)) * 20 - 5
+    dl = R["delay"]
+    assert dl["n"] == 250 and dl["net"] == pytest.approx(exp) and dl["net"] < 0
+    assert dl["dropped"] == 0
+    assert R["gates"]["G7"]["status"] == "FAIL"
+    # G8: 250 x $10 -> best 13 removed: 2370; only 2019 -> 0 without it
+    c = R["conc"]
+    assert (c["k"], c["net_wo_best"], c["best_year"], c["net_wo_best_year"]) == (13, 2370, 2019, 0)
+    assert R["gates"]["G8"]["status"] == "FAIL"
+    # G9: every day +$10 exactly -> interval [10, 10]
+    assert R["ci"]["low"] == pytest.approx(10) and R["ci"]["high"] == pytest.approx(10)
+    assert R["gates"]["G9"]["status"] == "PASS"
+    # regimes: one year; no warm-up bars here, and 20 returns need 21 closes,
+    # so the first 21 sessions have no vol (unknown)
+    rg = R["regime"]
+    assert [(r["key"], r["days"], r["n"], r["net"]) for r in rg["by_year"]] == [(2019, 250, 250, 2500)]
+    unknown = [r for r in rg["by_vol"] if r["key"] == -1]
+    assert unknown and unknown[0]["days"] == 21
+    assert sum(r["days"] for r in rg["by_vol"]) == 250
+    assert sum(r["n"] for r in rg["by_vol"]) == 250
+    assert len(rg["by_vol"]) == 4 and len(rg["cuts_ann"]) == 2
+    runs, rep = tmp_path / "runs.csv", tmp_path / "reports"
+    p = v.write_outputs(R, cfg_2019(), rep, runs)
+    row = pd.read_csv(runs, dtype=str, keep_default_na=False).iloc[0]
+    assert (row.G7, row.G8, row.G9, row.validator_version) == ("FAIL", "FAIL", "PASS", "1.1.0")
+    assert float(row.delay_net) == pytest.approx(round(exp, 2))
+    assert (row.net_wo_best5pct, row.net_wo_best_year, row.best_year) == ("2370.0", "0.0", "2019")
+    assert (float(row.ci_low), float(row.ci_high)) == (10.0, 10.0)
+    text = p.read_text(encoding="utf-8")
+    for needle in ("G7 delay", "G8 concentration", "G9 bootstrap CI", "## G7 delay",
+                   "## G8 profit concentration", "moving-block bootstrap, block 5",
+                   "## Regime breakdown (report only, not a gate)", "| unknown |"):
+        assert needle in text
+
+
+def test_migration_from_validator_1_0_0_keeps_old_rows_and_verdicts(tmp_path):
+    path = tmp_path / "runs.csv"
+    old = v.RUN_FIELDS[:v.RUN_FIELDS.index("G7")]
+    assert old[-1] == "var_warning"
+    old_row = [f"v{i}" for i in range(len(old))]
+    old_row[old.index("verdict")] = "FAIL"
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        import csv as _csv
+        w = _csv.writer(f)
+        w.writerow(old)
+        w.writerow(old_row)
+    v._append_row(path, v.RUN_FIELDS, {"validation_id": "new", "G7": "PASS", "ci_low": 1.5})
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    assert list(rows.columns) == v.RUN_FIELDS
+    assert rows.iloc[0][old].tolist() == old_row                 # old values untouched
+    new_cols = v.RUN_FIELDS[len(old):]
+    assert new_cols == ["G7", "G8", "G9", "delay_net", "net_wo_best5pct",
+                        "net_wo_best_year", "best_year", "ci_low", "ci_high"]
+    assert rows.iloc[0][new_cols].tolist() == [""] * 9
+    assert (rows.iloc[1].G7, rows.iloc[1].ci_low) == ("PASS", "1.5")

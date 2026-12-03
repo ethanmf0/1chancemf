@@ -17,7 +17,13 @@ Gates (validation period, at the chosen contract size):
   G5 Topstep econ  bootstrap expected net/attempt > 0 and above the null's
                    95th percentile; pass % above the null's 95th percentile
   G6 walk-forward  joined out-of-sample net > 0 (n/a without a param grid)
-Advisory (not a gate): the same strategy on the other market.
+  G7 delay         net > 0 with every signal sent one bar late (normal costs)
+  G8 concentration net > 0 without the best 5% of trades AND without the
+                   best calendar year
+  G9 bootstrap CI  lower bound of the 90% moving-block bootstrap interval of
+                   the mean daily net > 0
+Advisory (not a gate): the same strategy on the other market, and a regime
+breakdown (per calendar year and per volatility tercile).
 
 The holdout (2023+) is never loaded. Backtests run at 1 contract; dollar
 figures are scaled linearly to `contracts` (p-values and G1-G4 do not depend
@@ -53,9 +59,10 @@ sys.path.insert(0, str(ROOT))
 
 from research import backtester as bt  # noqa: E402
 from research import topstep_sim as ts  # noqa: E402
+from research.delay import DelayedSignals  # noqa: E402
 from strategies.base import Signal, Strategy  # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 CONFIG_PATH = ROOT / "config" / "validation.yaml"
 REGISTRY_CSV = ROOT / "journal" / "strategy_registry.csv"
 RUNS_CSV = ROOT / "journal" / "validation_runs.csv"
@@ -215,7 +222,10 @@ RUN_FIELDS = [
     "null_ts_exp_net_p95", "null_ts_pass_p95", "null_realised_ratio",
     "runtime_s", "validator_version", "code_commit", "code_dirty", "report",
     "strat_daily_std", "null_daily_std", "daily_std_ratio", "strat_hold_min",
-    "null_hold_min", "var_warning"]
+    "null_hold_min", "var_warning",
+    # validator 1.1.0 (older rows are blank here)
+    "G7", "G8", "G9", "delay_net", "net_wo_best5pct", "net_wo_best_year",
+    "best_year", "ci_low", "ci_high"]
 
 
 def family_validation_runs(family: str, path: Path | None = None) -> int:
@@ -580,6 +590,141 @@ def run_walk_forward(grid: dict, dev: PeriodData, make, spec, eng, contracts,
             "grid_points": len(points)}
 
 
+# ---------------------------------------------------------------- G7 delay
+
+def run_delay(pdata, make, spec, eng, contracts, cfg) -> dict:
+    """The strategy with every signal sent g7_delay_bars bars late, normal costs."""
+    strat = DelayedSignals(make(None), int(cfg["gates"]["g7_delay_bars"]))
+    t, _ = backtest(pdata, strat, spec, eng)
+    return {**metrics(t, contracts), "bars": strat.bars,
+            "dropped": strat.dropped_total(), "released": strat.released}
+
+
+# ---------------------------------------------------------------- G8 concentration
+
+def concentration(trades: pd.DataFrame, contracts: int, share: float) -> dict:
+    """Net without the best ceil(share x n) trades, and without the best
+    calendar year (highest net $). Dollar figures scaled to `contracts`."""
+    n = len(trades)
+    k = math.ceil(round(share * n, 9)) if n else 0
+    pnl = trades["net_pnl"].to_numpy(dtype=float) if n else np.array([])
+    top = np.sort(pnl)[::-1][:k]
+    net_wo_best = float(pnl.sum() - top.sum()) * contracts
+    by_year = (trades.groupby(trades["session_date"].dt.year)["net_pnl"].sum()
+               if n else pd.Series(dtype=float))
+    if len(by_year):
+        best_year = int(by_year.idxmax())       # first best on ties
+        best_year_net = float(by_year.loc[best_year]) * contracts
+        net_wo_year = float(by_year.drop(best_year).sum()) * contracts
+    else:
+        best_year, best_year_net, net_wo_year = None, 0.0, 0.0
+    return {"n": n, "k": k, "share": share, "net_wo_best": net_wo_best,
+            "best_trades_net": float(top.sum()) * contracts,
+            "best_year": best_year, "best_year_net": best_year_net,
+            "net_wo_best_year": net_wo_year,
+            "years": {int(y): float(v) * contracts for y, v in by_year.items()}}
+
+
+# ---------------------------------------------------------------- G9 bootstrap CI
+
+def daily_ci(daily_net, contracts: int, cfg: dict) -> dict:
+    """Moving-block bootstrap (defaults.block, defaults.bootstrap_seed) of the
+    mean daily net: `resamples` paths as long as the series; two-sided `ci`."""
+    x = np.asarray(daily_net, dtype=float) * contracts
+    g9, d = cfg["gates"]["g9"], cfg["defaults"]
+    ci = float(g9["ci"])
+    tail = round(50 * (1 - ci), 10)
+    out = {"n": len(x), "mean": float(x.mean()) if len(x) else 0.0,
+           "ci": ci, "resamples": int(g9["resamples"]), "block": int(d["block"]),
+           "seed": int(d["bootstrap_seed"]), "low": None, "high": None}
+    if len(x) < out["block"] or len(x) == 0:
+        return out
+    idx = ts.make_paths(len(x), out["resamples"], len(x), out["block"], out["seed"])
+    means = x[idx].mean(axis=1)
+    out["low"], out["high"] = (float(v) for v in np.percentile(means, [tail, 100 - tail]))
+    return out
+
+
+# ---------------------------------------------------------------- regime breakdown
+
+def session_closes(prep: bt.Prepared) -> tuple:
+    """(dates, raw close, offset) per session: the close of the last bar that
+    opens before the session's cutoff (15:00 CT, or the early-close cutoff).
+    Read-only use of prepare() output; NaN when no such bar."""
+    A, n = prep.arrays["close"], len(prep.dates)
+    closes, offs = np.full(n, np.nan), np.full(n, np.nan)
+    for s, (a, e, cut) in enumerate(zip(prep.starts, prep.ends, prep.cutoff_ct)):
+        so = (prep.ct_min[a:e].astype(int) - SESSION_OPEN_CT) % 1440
+        hit = np.flatnonzero(so < session_offset(cut))
+        if len(hit):
+            j = a + int(hit[-1])
+            closes[s], offs[s] = A[j], prep.offset[j]
+    return [pd.Timestamp(x) for x in prep.dates], closes, offs
+
+
+def session_vol(closes, offsets, lookback: int) -> np.ndarray:
+    """vol[d] = std (ddof=1) of the log returns of sessions d-lookback..d-1.
+    Return of session d = log(close_d / (close_{d-1} + off_{d-1} - off_d)):
+    the previous close in session d's contract, so a roll is not a move.
+    Uses nothing after session d-1's close. NaN without `lookback` returns."""
+    c, o = np.asarray(closes, float), np.asarray(offsets, float)
+    r = np.full(len(c), np.nan)
+    if len(c) > 1:
+        r[1:] = np.log(c[1:] / (c[:-1] + o[:-1] - o[1:]))
+    return pd.Series(r).rolling(lookback, min_periods=lookback).std(ddof=1
+                                                                   ).shift(1).to_numpy()
+
+
+def vol_buckets(vol, buckets: int) -> tuple:
+    """(cut points, bucket per day). Cut points are quantiles i/buckets over
+    the finite values; bucket = number of cut points strictly below the vol
+    (vol <= q1 -> 0). NaN vol -> -1 (unknown)."""
+    v = np.asarray(vol, float)
+    fin = v[np.isfinite(v)]
+    if not len(fin):
+        return np.array([]), np.full(len(v), -1)
+    cuts = np.quantile(fin, [i / buckets for i in range(1, buckets)])
+    b = np.where(np.isfinite(v), np.searchsorted(cuts, v, side="left"), -1)
+    return cuts, b
+
+
+def _group_rows(trades: pd.DataFrame, key_days: pd.Series, key_trades: pd.Series,
+                contracts: int) -> list:
+    """One row per key of the days (days with no trades still get a row)."""
+    rows = []
+    for k in sorted(set(key_days.tolist())):
+        t = trades[(key_trades == k).to_numpy()]
+        m = metrics(t, contracts)
+        rows.append({"key": k, "days": int((key_days == k).sum()), "n": m["n"],
+                     "net": m["net"], "exp_r": m["exp_r"]})
+    return rows
+
+
+def regime_breakdown(pdata: PeriodData, trades: pd.DataFrame, daily: pd.DataFrame,
+                     contracts: int, cfg: dict) -> dict:
+    """Report only: net, trades, expectancy R per calendar year and per
+    volatility bucket of the market's own prior-session realised vol."""
+    rg = cfg["gates"]["regime"]
+    dates, closes, offs = session_closes(pdata.prep)
+    vol = pd.Series(session_vol(closes, offs, int(rg["vol_lookback_sessions"])),
+                    index=dates)
+    days = pd.to_datetime(daily["session_date"]).reset_index(drop=True)
+    dv = vol.reindex(days).to_numpy()
+    cuts, b = vol_buckets(dv, int(rg["buckets"]))
+    bucket_of = dict(zip(days, b.tolist()))
+    tdays = pd.to_datetime(trades["session_date"].reset_index(drop=True))
+    by_year = _group_rows(trades, days.dt.year, tdays.dt.year, contracts)
+    by_vol = _group_rows(trades, pd.Series(b), tdays.map(bucket_of), contracts)
+    ann = math.sqrt(252)
+    for r in by_vol:
+        sel = dv[b == r["key"]]
+        r["vol_lo"] = float(np.min(sel)) * ann if r["key"] >= 0 else None
+        r["vol_hi"] = float(np.max(sel)) * ann if r["key"] >= 0 else None
+    return {"by_year": by_year, "by_vol": by_vol,
+            "cuts_ann": [float(c) * ann for c in cuts],
+            "lookback": int(rg["vol_lookback_sessions"]), "buckets": int(rg["buckets"])}
+
+
 # ---------------------------------------------------------------- gates
 
 def evaluate_gates(R: dict, cfg: dict) -> dict:
@@ -630,10 +775,33 @@ def evaluate_gates(R: dict, cfg: dict) -> dict:
     put("G6", None if wf is None else wf["net"] > 0,
         "n/a: no parameter grid" if wf is None else
         f"joined out-of-sample net ${wf['net']:,.0f} over {wf['n']} trades")
+    dl = R.get("delay")
+    if dl is None:
+        put("G7", False, "no delay run")
+    else:
+        put("G7", dl["net"] > 0,
+            f"net ${dl['net']:,.0f} with signals {dl['bars']} bar(s) late "
+            f"({dl['n']} trades, {dl['exp_r']:+.3f}R; base ${base['net']:,.0f}, "
+            f"{base['n']} trades)")
+    c = R.get("conc")
+    if c is None or c["n"] == 0:
+        put("G8", False, "no trades")
+    else:
+        put("G8", c["net_wo_best"] > 0 and c["net_wo_best_year"] > 0,
+            f"net ${c['net_wo_best']:,.0f} without best {c['k']} trades "
+            f"({c['share']:.0%}); ${c['net_wo_best_year']:,.0f} without best "
+            f"year {c['best_year']}")
+    ci = R.get("ci")
+    if ci is None or ci["low"] is None:
+        put("G9", False, "too few sessions for the bootstrap")
+    else:
+        put("G9", ci["low"] > 0,
+            f"mean daily net ${ci['mean']:,.2f}, {ci['ci']:.0%} CI "
+            f"[${ci['low']:,.2f}, ${ci['high']:,.2f}] (moving-block, block {ci['block']})")
     if gates["G0"]["status"] == "FAIL":
         verdict = "INSUFFICIENT EVIDENCE"
     elif all(gates[k]["status"] in ("PASS", "N/A") for k in
-             ("G1", "G2", "G3", "G4", "G5", "G6")):
+             ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9")):
         verdict = "PASS"
     else:
         verdict = "FAIL"
@@ -711,6 +879,12 @@ def validate(entry: dict, market: str, cfg: dict, *, contracts: int | None = Non
         log(f"[{market}] walk-forward")
         dev = load_period(market, "development", cfg, eng, loader)
         R["wf"] = run_walk_forward(grid, dev, make, spec, eng, contracts, cfg)
+    log(f"[{market}] delay, concentration, bootstrap CI, regimes")
+    R["delay"] = run_delay(pdata, make, spec, eng, contracts, cfg)
+    R["conc"] = concentration(trades, contracts,
+                              float(cfg["gates"]["g8"]["drop_best_trades_share"]))
+    R["ci"] = daily_ci(daily["net_pnl"].to_numpy(), contracts, cfg)
+    R["regime"] = regime_breakdown(pdata, trades, daily, contracts, cfg)
     R["other"] = None
     if other:
         om = other_market(market)
@@ -755,7 +929,8 @@ def render_report(R: dict, cfg: dict) -> str:
     L += ["| Gate | Result | Numbers |", "|---|---|---|"]
     names = {"G0": "G0 sample", "G1": "G1 after-cost edge", "G2": "G2 beats random",
              "G3": "G3 cost stress", "G4": "G4 sensitivity",
-             "G5": "G5 Topstep economics", "G6": "G6 walk-forward"}
+             "G5": "G5 Topstep economics", "G6": "G6 walk-forward",
+             "G7": "G7 delay", "G8": "G8 concentration", "G9": "G9 bootstrap CI"}
     for k, v in R["gates"].items():
         L.append(f"| {names[k]} | {v['status']} | {v['detail']} |")
     L += ["", "## Strategy (validation period)", "",
@@ -816,6 +991,7 @@ def render_report(R: dict, cfg: dict) -> str:
                  f"{R['wf']['n']} trades, expectancy {R['wf']['exp_r']:+.3f}R.")
     else:
         L += ["", "## Walk-forward", "", "n/a: the strategy declares no parameter grid."]
+    L += render_new_gates(R)
     if R["other"]:
         o = R["other"]
         L += ["", f"## Advisory: {o['market']} ({o['contract']}), same period (not a gate)",
@@ -823,6 +999,54 @@ def render_report(R: dict, cfg: dict) -> str:
               f"{o['exp_r']:+.3f}R, profit factor {o['pf']:.2f}"]
     L += ["", f"Runtime {R['runtime_s']:.0f}s. Holdout (2023+) not loaded."]
     return "\n".join(L) + "\n"
+
+
+def render_new_gates(R: dict) -> list:
+    """Report sections for G7, G8, G9 and the regime breakdown (validator 1.1.0)."""
+    L, b = [], R["base"]
+    dl = R.get("delay")
+    if dl:
+        L += ["", f"## G7 delay (every signal {dl['bars']} bar(s) late, normal costs)", "",
+              "| run | trades | net $ | expectancy R |", "|---|---:|---:|---:|",
+              f"| base | {b['n']} | {b['net']:,.0f} | {b['exp_r']:+.3f} |",
+              f"| delayed | {dl['n']} | {dl['net']:,.0f} | {dl['exp_r']:+.3f} |", "",
+              f"Signals dropped at session ends: {dl['dropped']}."]
+    c = R.get("conc")
+    if c:
+        L += ["", "## G8 profit concentration", "",
+              f"- net without the best {c['k']} of {c['n']} trades "
+              f"({c['share']:.0%}, rounded up): ${c['net_wo_best']:,.0f} "
+              f"(those trades made ${c['best_trades_net']:,.0f})",
+              f"- best year {c['best_year']} (${c['best_year_net']:,.0f}); net without it: "
+              f"${c['net_wo_best_year']:,.0f}"]
+    ci = R.get("ci")
+    if ci:
+        rng = ("n/a (too few sessions)" if ci["low"] is None else
+               f"[${ci['low']:,.2f}, ${ci['high']:,.2f}]")
+        L += ["", "## G9 bootstrap confidence interval of mean daily net", "",
+              f"- moving-block bootstrap, block {ci['block']}, seed {ci['seed']}, "
+              f"{ci['resamples']:,} resamples of {ci['n']} sessions (no-trade days = $0)",
+              f"- mean daily net ${ci['mean']:,.2f}; {ci['ci']:.0%} interval {rng}"]
+    rg = R.get("regime")
+    if rg:
+        L += ["", "## Regime breakdown (report only, not a gate)", "",
+              "| year | days | trades | net $ | expectancy R |", "|---|---:|---:|---:|---:|"]
+        for r in rg["by_year"]:
+            L.append(f"| {r['key']} | {r['days']} | {r['n']} | {r['net']:,.0f} | "
+                     f"{r['exp_r']:+.3f} |")
+        L += ["", f"Volatility = std of the previous {rg['lookback']} sessions' log returns "
+              "of the adjusted cutoff close (annualised x sqrt(252)); "
+              f"{rg['buckets']} buckets, cut points over the validation days: "
+              + ", ".join(f"{x:.1%}" for x in rg["cuts_ann"]) + ".", "",
+              "| vol bucket | vol range | days | trades | net $ | expectancy R |",
+              "|---|---|---:|---:|---:|---:|"]
+        for r in rg["by_vol"]:
+            name = "unknown" if r["key"] < 0 else f"{r['key'] + 1} of {rg['buckets']}"
+            vr = ("" if r["vol_lo"] is None else
+                  f"{r['vol_lo']:.1%} - {r['vol_hi']:.1%}")
+            L.append(f"| {name} | {vr} | {r['days']} | {r['n']} | {r['net']:,.0f} | "
+                     f"{r['exp_r']:+.3f} |")
+    return L
 
 
 def write_outputs(R: dict, cfg: dict, report_dir: Path | None = None,
@@ -868,6 +1092,13 @@ def write_outputs(R: dict, cfg: dict, report_dir: Path | None = None,
             "strat_hold_min": round(R["var"]["strategy"]["mean_hold"], 2),
             "null_hold_min": round(R["var"]["null"]["mean_hold"], 2),
             "var_warning": R["var"]["warning"] is not None}),
+        **({} if not R.get("delay") else {"delay_net": round(R["delay"]["net"], 2)}),
+        **({} if not R.get("conc") else {
+            "net_wo_best5pct": round(R["conc"]["net_wo_best"], 2),
+            "net_wo_best_year": round(R["conc"]["net_wo_best_year"], 2),
+            "best_year": "" if R["conc"]["best_year"] is None else R["conc"]["best_year"]}),
+        **({} if not R.get("ci") or R["ci"]["low"] is None else {
+            "ci_low": round(R["ci"]["low"], 2), "ci_high": round(R["ci"]["high"], 2)}),
     }
     _append_row(runs_path or RUNS_CSV, RUN_FIELDS, row)
     return path
