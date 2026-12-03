@@ -1,70 +1,52 @@
-# Brief: validation round 2 (trial ledger, deflated Sharpe, PBO, shuffled data, price noise)
+# Brief: component framework (part 1: setups) + Stage 1 setup scan
 
-From: Build chat, 2026-12-03. Usual round: /clear first; plan to journal/handoff/plan.md and wait for approval, build, test, write journal/handoff/result.md, commit.
+From: Build chat, 2026-12-03. Usual round: /clear first; plan to journal/handoff/plan.md and wait for approval, build, test, run, write journal/handoff/result.md, commit.
 
-## Why now
-The next research track (setup/trigger/exit components, then an automatic search over ~2,744 combinations with walk-forward procedures P1/P1b) will try thousands of variants. With that many tries, the best one looks good by luck. These tools measure and penalise that before anything reaches the exam. Only dummy-2.0.0 has been examined so far, so the exam can still be changed without moving goalposts.
+## Context
+Owner direction: an ADAPTIVE system built from reusable components (setups = context, triggers = entry events, exits = trade management) rather than single hand-made strategies. Research spec "menu v1" (Strategy Research chat, approved 2026-12-03). Later rounds: triggers T1-T7 and exits E1-E6, then a search engine and walk-forward procedures P1/P1b. THIS round: the framework skeleton, the 8 setups, and Stage 1 (do setups shift forward returns at all?).
 
-## 1. Trial ledger: journal/trials.csv (new)
-One row per tested variant, from every research script: trial_id, run_utc, script, family, variant label/params, market, period start/end, n_days, n_trades, daily net Sharpe (annualised, sqrt(252), zero-trade days count as 0), skew and kurtosis of daily net, code_commit.
-- Append from run_grid.py, every precheck_*.py and validation.py (validation rows flagged as exam looks).
-- Backfill from what is on disk (results/ grid, mom_grid and precheck folders, backtest_runs.csv, precheck_runs.csv). Where a daily series is not on disk, record what is known and leave Sharpe blank; say how many were backfilled fully vs partly.
-- Daily net P&L per trial saved to results/trials/<trial_id>.parquet (needed for PBO and correlation-based effective N). New runs always save it.
+## SEAL (hard rule, enforced in code)
+Inside development data, 2016-01-01 to 2018-12-31 is SEALED until the owner sets a freeze flag. Add config/research.yaml with `seal: {start: "2016-01-01", end: "2018-12-31", frozen: false}`. Any research loader used by this track must refuse dates in the sealed range while frozen is false (raise, with a clear message). Stage 1 uses 2010-06-07 to 2015-12-31 ONLY. Validation (2019-2022) and holdout (2023+) rules unchanged. Test that the seal cannot be bypassed by a date argument.
 
-## 2. Deflated Sharpe ratio (Bailey and Lopez de Prado 2014)
-research/overfit.py: deflated_sharpe(sr, n_days, skew, kurt, n_trials, var_trial_sr) -> probability. Expected max Sharpe of N independent trials from the standard formula.
-- Effective number of trials: from the ledger's daily series, cluster trials by return correlation (e.g. hierarchical clustering, cut at a threshold set in config) and count clusters; report raw N and effective N. Trials without a daily series count as their own cluster (conservative).
-- Which trials count for an exam: all trials of the strategy's family plus any trial listed as its ancestor (config option to count ALL trials instead). Say what you recommend.
-- New gate G10: deflated Sharpe probability >= 0.95 on the validation period (threshold in config).
+## Framework (new package components/)
+- components/base.py: abstract Setup (name, decision_ct_minute, directional: bool, warmup_sessions, state(history, session) -> +1 / -1 / 0 for directional or True/False for range-state; uses only bars that started before the decision time), and interface stubs for Trigger and Exit (docstrings describing what round 4 will fill in; no implementations yet).
+- A shared per-session feature table built once per market (prior-session RTH high/low/close, RTH volume, overnight high/low, ADR20, RTH range, sigma_D from vm_idx's definition, VWAP and its inputs at 10:00), so setups are cheap and consistent. Cross-session values use adjusted prices; within-session values raw (= adjusted).
+- components/setups.py: S1-S8 below, exactly as defined. Parameters are fixed (not tuned).
+- Every component has a unique id and version (e.g. "S3@v1") so the trial ledger can record which menu version produced a test.
 
-## 3. Probability of backtest overfitting (Bailey, Borwein, Lopez de Prado, Zhu 2017), CSCV
-pbo(matrix T x N of daily net returns, S=16 blocks) -> PBO, plus the logit distribution and the performance-degradation slope. Used:
-- in development, by run_grid and later the search engine, on the dev daily series of all combos of a grid (report only, written to the grid output and the workbook);
-- in the exam: new gate G11 for strategies that came out of a grid or search: PBO <= 0.20 computed on the DEV grid that produced them (N/A for single-rule strategies). Threshold in config.
+## Conventions
+- CT clock; bars stamped by start time. Decision at time D uses only bars that started before D. P0 = open of the bar starting at D.
+- RTH = bars 08:30-14:59 CT. ON = 17:00 previous day to 08:29. "Prior session" = previous session with a full RTH session (skip early-close and excluded sessions as priors).
+- Skip a session if: excluded (holiday), early close, missing the decision bar or a horizon bar, or a run of missing minutes longer than 15 inside RTH. (Do NOT use "more than 5 missing bars": quiet minutes have no bar; same lesson as eu_open and vm_idx.)
+- Tick 0.25. ADR20 = mean RTH (high - low) of the previous 20 sessions, in ticks.
 
-## 4. Shuffled-data test (gate G12)
-Build synthetic sessions by shuffling the 1-minute log returns WITHIN each session (keeps each day's open, distribution and volatility; destroys timing), rebuilding OHLC consistently (high/low at least the open/close of each bar). Run the strategy on 20 shuffled copies of the validation period (seeds from config). Pass: real net > 95th percentile of the shuffled nets. Purpose: an edge that also appears on shuffled data is not about timing (or the code leaks). Keep it in research/; do not change the backtester's fill logic.
+## Setups (menu v1, fixed definitions)
+Directional (state +1 / -1 / none):
+- S1 daily trend, D = 08:30: C_k = close of the 14:59 bar of session k. SMA50 = mean of C over the last 50 sessions through D-1. s = +1 if C_{D-1} > SMA50 else -1. Warm-up 50.
+- S2 prior-session volume-conditioned move, D = 08:30: ret = ln(C_{D-1}/C_{D-2}). A = mean |ret| over the 20 sessions before D-1. VR = RTH volume of D-1 / mean RTH volume of D-21..D-2. If |ret| >= 0.75 A and VR >= 1.2: s = -sign(ret). If |ret| >= 0.75 A and VR <= 0.8: s = +sign(ret). Else none.
+- S3 position vs prior-day range, D = 10:00: PDH/PDL = RTH high/low of the prior session. P = open of the 10:00 bar. s = +1 if P > PDH, -1 if P < PDL, else none.
+- S4 position vs overnight range, D = 10:00: ONH/ONL = high/low of the ON bars. s = +1 if P > ONH, -1 if P < ONL, else none.
+- S5 position vs session VWAP, D = 10:00: VWAP = sum((H+L+C)/3 x volume) / sum(volume) over RTH bars 08:30-09:59. d = (P - VWAP) in ticks / ADR20. s = sign(d) if |d| >= 0.15 else none.
+Range-state (present / absent; used later as gates):
+- S6 NR7, D = 08:30: R_k = RTH high - low. Present if R_{D-1} is the smallest of R_{D-7}..R_{D-1}.
+- S7 wide overnight range, D = 08:30: ONR = ONH - ONL. Present if ONR >= 1.25 x median ONR of the previous 20 sessions.
+- S8 high-volatility regime, D = 08:30 (POSITIVE CONTROL): sigma_D as in research/precheck_vm_idx.py (RV_k = sum of squared 1-min log returns in session k, sigma_D = sqrt(mean RV over the 21 valid sessions before D)). Present if sigma_D > median sigma over the previous 252 sessions (strict). Warm-up 252. If S8 does not show a lift in absolute forward move, the test code is broken: treat as a failure of the run.
 
-## 5. +-1 tick price noise test (gate G13)
-Add independent uniform noise of -1, 0 or +1 tick to every bar's O, H, L, C (then re-impose H >= max(O,C), L <= min(O,C)), for both what the strategy sees and the fills. 20 seeds. Pass: median net over seeds > 0 AND >= 50% of the real net. Purpose: a result that depends on exact price levels is fragile.
+## Stage 1 scan: research/stage1_setups.py
+- ES and NQ, 2010-06-07 to 2015-12-31. Horizons: +30, +60, +120 minutes (forward price = open of the bar starting at D+h) and the 14:59 bar close. Returns in ticks, gross. Warm-up sessions dropped.
+- Directional S1-S5: x_t = s_t x (r_t - rbar), rbar = mean forward return over ALL eligible sessions at that decision time and horizon (drift removed). E = mean x_t over sessions with a state; t-stat. Sign read from the data (two-sided).
+- Range-state S6-S8: E = mean |r| with setup present minus mean |r| when absent; Welch t.
+- Pass (all three): |E| >= 2x round-trip cost in ticks (ES 6, NQ 8.8), |t| >= 2, yearly E has the same sign as pooled E in >= 4 of the 6 years 2010-2015 (2010 partial; S8 counts only years with data).
+- Null calibration per test (computation only, not extra looks): 1,000 permutations of the state labels across sessions (same label frequencies); report the share of permutations passing the full triple bar; if > 5%, flag "cannot separate from chance".
+- Report per test: n, E, t, per-year E and n, sessions per year, pass flags, null share, and an overlap matrix (share of each setup's days that overlap each other setup), per market.
+- 64 tests (8 setups x 4 horizons x 2 markets). Log each in journal/trials.csv (family stage1_setups, variant e.g. "S3@v1|h120|es", with its per-session x_t series saved as the daily series so effective N works). Also rows in journal/precheck_runs.csv-style output: results/stage1/<run_id>/ (tests.csv, yearly.csv, overlap.csv, null.csv, report.txt). Make the workbook exporter show a Stage 1 tab (generic over tests.csv is fine).
+- Print a verdict table; no strategy is built from Stage 1 alone. Zero directional passes is a valid result.
 
-## Config, records, report
-- Thresholds and seeds in config/validation.yaml (comments say what each gate means). Validator 1.2.0.
-- validation_runs.csv: new columns appended at the end (G10-G13 plus key numbers), old rows unchanged.
-- Report sections for G10-G13; export_results picks the new columns up (check the Validation exam tab).
-- Runtime: shuffle + noise add 40 backtests per exam; say the expected time and make seed counts configurable.
-
-## Tests
-- Deflated Sharpe against a hand-worked example (and the paper's numerical example if you can reproduce it); more trials lower the probability; effective N from a constructed correlation matrix (identical series count once).
-- PBO: a matrix where one column truly dominates gives PBO near 0; pure-noise columns give PBO near 0.5.
-- Shuffle: per-session open, close... per-session return multiset preserved, timing changed; OHLC valid; a planted time-of-day edge disappears on shuffled data.
-- Noise: values move by at most 1 tick, OHLC valid; seeds reproducible.
-- Ledger: rows from each script; backfill count; daily series saved.
-- Gates: each of G10-G13 failing alone fails the verdict; N/A handling for G11.
-- Real-data check: one --no-write exam of dummy-2.0.0 on nq; paste the new sections and runtime.
+## Tests (synthetic, hand-checkable)
+- Seal: loader refuses any 2016-2018 date unless frozen; Stage 1 refuses an end after 2015-12-31.
+- Each setup on hand-made sessions: S1 SMA50 boundary; S2 all four branches; S3/S4 above, below, inside; S5 VWAP by hand and the 0.15 threshold; S6 strictly smallest (ties: not present); S7 1.25x boundary; S8 strict median and 252 warm-up.
+- No look-ahead: changing any bar at or after D (and later sessions) leaves the state unchanged.
+- Skip rules: early close, excluded, missing decision/horizon bar, a 16-minute gap skips while many short quiet runs do not.
+- Statistics: drift removal, Welch t, year-sign rule, permutation null reproducible with a seed.
+- S8 control on synthetic data where high-vol days really have larger moves: passes.
 - All existing tests pass.
-
-## Not now
-Effective-N methods beyond clustering, combinatorial purged CV for the search engine (round with item 4 of the backlog), live decay alarm.
-
----
-
-# Plan review (Build chat, 2026-12-03): APPROVED with two changes
-
-Answers:
-1. scipy: (a), add it to requirements.
-2. Trial definition: agreed (cost stresses, null, G3/G4/G7 variations and walk-forward points are not trials; exam looks are). Gate G10 on family + ancestors, and always print the `all` result beside it, as you recommend.
-3. Make the small-N rule consistent with your own N = 1 case:
-   - counted N = 1: SR0 = 0, plain probabilistic Sharpe, no variance needed;
-   - N >= 2 and at least 2 counted trials have a Sharpe: deflate with V from those trials, N = all counted trials (raw and effective reported);
-   - N >= 2 but fewer than 2 have a Sharpe: G10 FAIL ("cannot deflate").
-
-Change 1 (important): G12 as designed would wrongly FAIL any strategy that enters at the session open and exits at the close (e.g. the vm_idx type): shuffling inside a session keeps each session's open and close, so its P&L is identical on shuffled data. Add a shuffle mode, chosen at registration and stored in the registry (column shuffle_mode, default intraday):
-   - intraday: your within-session shuffle (for strategies whose timing inside the session matters);
-   - sessions: keep each session's bars intact but permute the ORDER of whole sessions (each session's prices re-based so the series stays continuous; rolls/offsets handled; excluded and early-close sessions keep their own cutoffs), which destroys day-to-day patterns such as volatility clustering and trends;
-   - both: run both; pass needs both.
-   Tests: a session-long-hold strategy has identical P&L under intraday shuffle (proves the reason) and a planted day-to-day edge disappears under session shuffle.
-
-Change 2: in result.md, give the timed runtime per seed for G12 and G13 and the total exam time.
-
-Everything else approved as written (CSCV with S = 16, effective N by average-linkage clustering at rho 0.5, backfill 28 full / 118 partial, raw bars kept in load_period, run_grid saving daily series and pbo.csv, workbook changes).
