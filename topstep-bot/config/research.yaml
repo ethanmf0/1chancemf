@@ -1,0 +1,25 @@
+# Research settings (not the validation exam: see config/validation.yaml).
+
+# SEAL: this part of the development data is closed to research until the
+# owner sets frozen: true (after freezing the component menu). While frozen is
+# false, every research loader (components/data.py, run_grid, precheck_*)
+# refuses any date range that touches it (research/seal.py). The validation
+# exam's walk-forward on development data is part of the exam and is not
+# affected. Validation (2019-2022) and holdout (2023+) rules are unchanged.
+seal: {start: "2016-01-01", end: "2018-12-31", frozen: false}
+
+# Stage 1 setup scan (research/stage1_setups.py)
+stage1:
+  start: "2010-06-07"
+  end: "2015-12-31"            # never after the seal start
+  horizons_min: [30, 60, 120]   # forward price = open of the bar starting at D + h
+  close_ct: "14:59"             # plus the close of this bar
+  tick: 0.25
+  cost_rt_ticks: {es: 3.0, nq: 4.4}   # round trip: 2 ticks slippage + fees
+  cost_multiple: 2                     # pass bar |E| >= 2 x round trip
+  min_abs_t: 2.0
+  min_years_same_sign: 4               # of the years 2010-2015 with data
+  max_rth_gap_min: 15                  # a longer run of missing RTH minutes skips the session
+  permutations: 1000
+  permutation_seed: 1
+  null_flag_share: 0.05                # flag a test whose null passes more often than this

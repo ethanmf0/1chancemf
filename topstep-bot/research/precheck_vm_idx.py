@@ -44,6 +44,7 @@ import numpy as np
 import pandas as pd
 
 from research import backtester as bt
+from research import seal
 from research import topstep_sim as ts
 from research.precheck_eu_open import append_journal
 from research.workbook_hook import refresh_workbook
@@ -67,6 +68,7 @@ JOURNAL = bt.ROOT / "journal" / "precheck_runs.csv"
 # ------------------------------------------------------------ guards and data
 
 def check_dates(start: str, end: str) -> None:
+    seal.check_range(start, end)                # the development seal (config/research.yaml)
     if pd.Timestamp(end) > pd.Timestamp(DEV_END):
         raise SystemExit(f"refused: end {end} is after {DEV_END} (development only)")
     if pd.Timestamp(start) < pd.Timestamp(DEV_START):
@@ -390,9 +392,10 @@ def record_trials(ledger, run_id: str, sessions: pd.DataFrame, base: dict, commi
                       market=m, daily=daily, n_trades=s["held"], code_commit=commit)
 
 
-def run(start: str = DEV_START, end: str = DEV_END, journal: Path | None = JOURNAL,
+def run(start: str = DEV_START, end: str | None = None, journal: Path | None = JOURNAL,
         out_root: Path | None = None, ledger=None) -> dict:
     """ledger: trials.Ledger; None -> the repo ledger when `journal` is set."""
+    end = end or seal.default_end(DEV_END)
     check_dates(start, end)
     now = datetime.now(timezone.utc)
     run_id = f"{now:%Y%m%d-%H%M%S}_vm_idx"
@@ -451,7 +454,7 @@ def run(start: str = DEV_START, end: str = DEV_END, journal: Path | None = JOURN
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--start", default=DEV_START)
-    ap.add_argument("--end", default=DEV_END)
+    ap.add_argument("--end", default=seal.default_end(DEV_END))
     ap.add_argument("--no-export", action="store_true",
                     help="do not refresh journal/strategy_results.xlsx")
     a = ap.parse_args(argv)

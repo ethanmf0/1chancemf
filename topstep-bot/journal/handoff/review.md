@@ -50,3 +50,15 @@ Range-state (present / absent; used later as gates):
 - Statistics: drift removal, Welch t, year-sign rule, permutation null reproducible with a seed.
 - S8 control on synthetic data where high-vol days really have larger moves: passes.
 - All existing tests pass.
+
+---
+
+# Plan review (Build chat, 2026-12-03): APPROVED, build it
+
+Answers:
+1. Seal reach: (b). Also seal run_grid and every precheck_* script: default end becomes 2015-12-31 and they refuse sealed dates while frozen is false, with the same SealError message. Put the check in ONE shared function (e.g. components/data.py or a small research/seal.py) that all of them call, so there is a single place to unfreeze. The validation exam stays unsealed (G6/G11 walk-forward on dev 2010-2018 is part of the exam). Past results that already used 2016-2018 (families A, B, M, Q, vm_idx) stay as history; note in result.md that they predate the seal.
+2. S8 control: approved as you propose (E > 0 and t >= 2 at every horizon on both markets; otherwise exit non-zero, CONTROL FAILED, outputs written for diagnosis, no trials logged).
+3. Ledger series: approved.
+4. All four horizon bars required per decision time: approved (same days across horizons).
+
+In result.md: the verdict table per market (setup x horizon: n, E, t, years with the pooled sign, null share, PASS/FAIL), the S8 control line, the overlap matrices, sessions per year per setup, and the test count.

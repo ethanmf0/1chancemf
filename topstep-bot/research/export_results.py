@@ -184,6 +184,7 @@ class Sources:
     precheck_runs: list = field(default_factory=list)
     validation: list = field(default_factory=list)
     registry: list = field(default_factory=list)
+    stage1: list = field(default_factory=list)      # [Run] oldest first (results/stage1)
 
 
 def read_csv(path: Path) -> list:
@@ -205,7 +206,9 @@ def discover(root: Path) -> Sources:
     for d in sorted((res / "precheck").glob("*/*/summary.csv")):
         run = d.parent
         s.prechecks.setdefault(run.parent.name, []).append(Run("precheck", run.parent.name, run.name, run))
-    for runs in (*s.grids.values(), *s.prechecks.values()):
+    s.stage1 = [Run("stage1", "stage1_setups", d.parent.name, d.parent)
+                for d in sorted((res / "stage1").glob("*/tests.csv"))]
+    for runs in (*s.grids.values(), *s.prechecks.values(), s.stage1):
         runs.sort(key=lambda r: r.run_id)
     j = root / "journal"
     s.precheck_runs = read_csv(j / "precheck_runs.csv")
@@ -465,8 +468,9 @@ def pivot_yearly(rows: list):
     return keys, vcol, data
 
 
-def precheck_tab(wb, root, run: Run, note: dict, verdict: str | None) -> Block:
-    rows = read_csv(run.path / "summary.csv")
+def precheck_tab(wb, root, run: Run, note: dict, verdict: str | None,
+                 main: str = "summary.csv", label: str = "pre-check") -> Block:
+    rows = read_csv(run.path / main)
     cols = list(rows[0].keys()) if rows else []
     labels = note.get("value_labels") or {}
     over = note.get("headers") or {}
@@ -476,12 +480,12 @@ def precheck_tab(wb, root, run: Run, note: dict, verdict: str | None) -> Block:
         headers.append(over.get(c, h))
         fmts.append(f if f is not None else guess_fmt([conv(r[c]) for r in rows]))
     out = [[display(c, conv(r[c]), labels) for c in cols] for r in rows]
-    ws = wb.create_sheet(sheet_name(wb, note.get("tab") or f"{run.key} pre-check"))
-    src = f"Source: {rel(root, run.path / 'summary.csv')}, {len(rows)} rows"
+    ws = wb.create_sheet(sheet_name(wb, note.get("tab") or f"{run.key} {label}"))
+    src = f"Source: {rel(root, run.path / main)}, {len(rows)} rows"
     if (run.path / "yearly.csv").exists():
         src += " (yearly block: yearly.csv)"
     src += f". Verdict in journal/precheck_runs.csv: {verdict or 'none logged'}."
-    title(ws, note.get("title") or f"{note.get('name') or run.key}: pre-check",
+    title(ws, note.get("title") or f"{note.get('name') or run.key}: {label}",
           note.get("description") or NO_NOTES, src, len(cols))
     last = table(ws, HR, headers, out, fmts, center_cols=(1, 2))
     ws.freeze_panes = ws.cell(HR + 1, 3)
@@ -619,13 +623,16 @@ def run_history_tab(wb, root, src: Sources):
     ws = wb.create_sheet(sheet_name(wb, "Run history"))
     title(ws, "Run history: every grid and pre-check run found on disk",
           "Only the latest run of each strategy or family feeds the other tabs.",
-          "Source: folders under results/grid, results/mom_grid and results/precheck.", 6)
+          "Source: folders under results/grid, results/mom_grid, results/precheck and results/stage1.", 6)
     rows = []
-    for kind, groups in (("Development grid", src.grids), ("Pre-check", src.prechecks)):
+    main = {"grid": "grid.csv", "precheck": "summary.csv", "stage1": "tests.csv"}
+    stage1 = {"stage1_setups": src.stage1} if src.stage1 else {}
+    for kind, groups in (("Development grid", src.grids), ("Pre-check", src.prechecks),
+                         ("Stage 1 scan", stage1)):
         for key in sorted(groups):
             runs = groups[key]
             for r in reversed(runs):
-                f = r.path / ("grid.csv" if r.kind == "grid" else "summary.csv")
+                f = r.path / main[r.kind]
                 rows.append([kind, key, r.run_id, rel(root, r.path), len(read_csv(f)),
                              "Latest (shown)" if r is runs[-1] else "Older"])
     last = table(ws, HR, ["Kind", "Strategy or family", "Run ID", "Folder", "Rows", "Used"], rows,
@@ -816,6 +823,16 @@ def build(root: Path) -> Workbook:
                 if r.get("family") == key:
                     verdict = r.get("verdict")
             blocks[key] = precheck_tab(wb, root, src.prechecks[key][-1], notes.get(key, {}), verdict)
+    if src.stage1:
+        st1 = {"tab": "Stage 1 setups", "title": "Stage 1 setup scan (menu v1): gross forward moves",
+               "description": "Do setups S1-S8 shift forward returns? Event study in gross ticks, "
+                              "2010-06-07..2015-12-31 (2016-2018 sealed). Directional: E = mean of "
+                              "state x (r - mean r); range-state: mean |r| present - absent. Pass = cost "
+                              "bar, |t| >= 2 and the yearly sign rule; null = share of label permutations "
+                              "passing. Yearly block: E by year.",
+               **notes.get("stage1_setups", {})}
+        precheck_tab(wb, root, src.stage1[-1], st1, "per test (pass column)",
+                     main="tests.csv", label="Stage 1")
     net_by_year_tab(wb, root, [src.grids[k][-1] for k in order if k in src.grids], notes)
     vblock = validation_tab(wb, src.validation)
     run_history_tab(wb, root, src)

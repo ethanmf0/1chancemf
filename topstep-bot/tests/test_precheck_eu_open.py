@@ -176,7 +176,7 @@ def test_the_loader_never_opens_holdout_files(monkeypatch):
         return real(path, *a, **k)
     monkeypatch.setattr(pd, "read_parquet", spy)
     try:
-        pe.load("es", "2018-12-01", "2018-12-31")
+        pe.load("es", "2015-12-01", "2015-12-31")   # 2016-2018 is sealed
     except FileNotFoundError:
         pass
     assert opened and not any("holdout" in p for p in opened)

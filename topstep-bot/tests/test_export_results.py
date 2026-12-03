@@ -406,3 +406,21 @@ def test_grid_pbo_block_summary_column_and_round2_validation_columns(root):
                  "PBO, dev grid (G11)"):
         assert name in h
     assert row["Hypothesis"] == ex.NO_NOTES
+
+
+def test_stage1_tab_from_the_latest_tests_csv(root):
+    for run, e in (("20260101-000000_stage1", 1.0), ("20260102-000000_stage1", 2.5)):
+        d = root / "results" / "stage1" / run
+        write_csv(d / "tests.csv", [{"market": "es", "setup": "S7@v1", "horizon": "h30", "n": "1000",
+                                     "E": str(e), "t": "5.1", "pass": "True", "null_share": "0.01"}])
+        write_csv(d / "yearly.csv", [{"market": "es", "setup": "S7@v1", "horizon": "h30",
+                                      "year": str(y), "E": "1.0", "n": "200"} for y in (2011, 2012)])
+    wb = export(root)
+    ws = wb["Stage 1 setups"]
+    h = headers(ws)
+    assert "E" in h and "null_share" in h and "t-statistic" in h
+    assert ws.cell(ex.HR + 1, h.index("E") + 1).value == 2.5            # latest run
+    assert "20260102-000000_stage1" in ws["A3"].value
+    hist = wb["Run history"]
+    kinds = [hist.cell(r, 1).value for r in range(ex.HR + 1, hist.max_row + 1)]
+    assert kinds.count("Stage 1 scan") == 2

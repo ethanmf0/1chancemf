@@ -24,7 +24,9 @@ def test_grid_points_follow_param_grid():
 
 
 def test_dates_outside_the_development_period_are_refused():
-    g.check_dates("2010-06-07", "2018-12-31")
+    g.check_dates("2010-06-07", "2015-12-31")
+    with pytest.raises(SystemExit, match="SEALED"):          # 2016-2018 sealed (config/research.yaml)
+        g.check_dates("2010-06-07", "2018-12-31")
     for end in ("2019-01-02", "2022-12-30", "2023-06-01"):
         with pytest.raises(SystemExit):
             g.check_dates("2010-06-07", end)
@@ -90,11 +92,11 @@ def test_run_market_reproduces_a_direct_backtest_and_logs_both_slippages():
         pytest.skip("processed data not available")
     logged = []
     rows, yrs, keep = g.run_market(
-        "mkt_intraday_mom", "nq", "2018-01-01", "2018-06-30", "TEST",
+        "mkt_intraday_mom", "nq", "2015-01-01", "2015-06-30", "TEST",
         grid={"variant": ["B"], "T": [0.0], "stop_level": [2]},
         journal=logged.append, log=lambda *_: None)
     cfg = bt.default_engine_config()
-    bars, sess = bt.load_market("nq", "2018-01-01", "2018-06-30", cfg.holdout_start)
+    bars, sess = bt.load_market("nq", "2015-01-01", "2015-06-30", cfg.holdout_start)
     ref = bt.run_backtest(bars, sess, MktIntradayMom("B", 0.0, 2, "nq"),
                           bt.load_contract("MNQ"), cfg).summary
     r, = rows

@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from research import backtester as bt
+from research import seal
 from research import overfit, trials
 from research.workbook_hook import refresh_workbook
 
@@ -49,6 +50,7 @@ def grid_points(grid: dict) -> list:
 
 
 def check_dates(start: str, end: str) -> None:
+    seal.check_range(start, end)                # the development seal (config/research.yaml)
     if pd.Timestamp(end) > pd.Timestamp(DEV_END):
         raise SystemExit(f"refused: end {end} is after {DEV_END} "
                          "(development period only)")
@@ -115,6 +117,7 @@ def run_market(name: str, market: str, start: str, end: str, run_stamp: str,
     combination). With `ledger`, each combination (at 1 tick) is appended as a
     trial with its daily net series; `dailies` (if given) collects the 1-tick
     daily frames by combination key."""
+    seal.check_range(start, end)            # also when called directly, not via main()
     cls = strategy_class(name)
     grid = grid or cls.param_grid()
     cfg1 = bt.default_engine_config()
@@ -273,7 +276,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--strategy", required=True)
     ap.add_argument("--start", default=DEV_START)
-    ap.add_argument("--end", default=DEV_END)
+    ap.add_argument("--end", default=seal.default_end(DEV_END))
     ap.add_argument("--no-export", action="store_true",
                     help="do not refresh journal/strategy_results.xlsx")
     a = ap.parse_args(argv)
