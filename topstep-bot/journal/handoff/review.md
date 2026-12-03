@@ -1,52 +1,63 @@
-# Brief: extra validation gates, round 1 (G7 delay, G8 concentration, G9 bootstrap CI, regime report)
+# Brief: vm_idx gross pre-check (volatility-managed long index, session-long holds)
 
-From: Build chat, 2026-12-03. Owner (Ethan) approved adding these to the exam now, BEFORE any real strategy has been examined (only dummy-2.0.0 has validation runs), so the exam is fixed in advance.
-Usual round: plan to journal/handoff/plan.md and wait for approval, build, test, write journal/handoff/result.md, commit.
+From: Build chat, 2026-12-03. Spec from the Strategy Research chat (candidate C1), checked and corrected here.
+Usual round: /clear first; plan to journal/handoff/plan.md and wait for approval, build, test, run, write journal/handoff/result.md, commit.
 
-## Scope
-research/validation.py and config/validation.yaml only, plus tests. No backtester, simulator, live or strategy changes (a strategy WRAPPER for the delay test is fine, inside research/).
-Thresholds go in config/validation.yaml, not code. All new gates run on the validation period (2019-2022) with the same contracts, costs and data as the existing gates.
+## Context
+- Owner decision 2026-12-03: positions may be held for a whole CME session, entry from 17:00 CT, flat by 15:00 CT (Topstep only requires flat by 15:10 CT; trading reopens 17:00). Never across the 15:00-17:00 break.
+- Why: every intraday idea so far (minutes to hours) had 1-4 ticks gross per trade, about the size of costs. Over a whole session ES moves far more.
+- Idea C1: Moreira and Muir (Journal of Finance 2017), volatility-managed portfolios: scale exposure down when recent volatility is high. Their evidence is monthly US stock factors, not ES daily, so this is a fresh test.
+- This is a gross/net EVENT STUDY like research/precheck_eu_open.py, not a Strategy or grid. Reuse that script's structure (date guard, never open *_holdout, excluded sessions skipped, outputs, journal/precheck_runs.csv rows).
 
-## New gates
-- G7 delay: re-run the strategy with every signal (entries and flats) emitted one bar later than the strategy asked. Implement as a wrapper Strategy (e.g. DelayedSignals(inner, bars=1)) that queues the inner strategy's signals; stop/target ticks unchanged (they are measured from the actual fill). Pass: net > 0 at the normal costs (1 tick/side). Report net, trades and expectancy R beside the base run.
-- G8 concentration: pass only if BOTH (a) net after removing the best 5% of trades (by net $, rounded up to whole trades) > 0 and (b) net excluding the single best calendar year > 0. Report both numbers and the best year.
-- G9 bootstrap confidence interval: stationary/block bootstrap of DAILY net P&L (reuse the existing block bootstrap settings: block 5, seed from config), 10,000 resamples of the mean daily net. Pass: the lower bound of the two-sided 90% interval (i.e. 5th percentile) > 0. Report mean daily net and the interval.
-- Regime breakdown (report only, NOT a gate): net, trades and expectancy R per calendar year, and per volatility tercile, where a day's volatility = the market's own realised volatility over the previous 20 sessions (adjusted 15:00 CT close to close, known before the day starts; no look-ahead). Terciles are computed over the validation period's days.
+## Data and timing (dev only: session dates 2010-06-07 to 2018-12-31)
+- Session D runs 17:00 CT (calendar day D-1) to the session cutoff (15:00 CT, or the early-close cutoff).
+- Entry: open of the first bar at or after 17:00 CT and before 17:05 CT. Exit: close of the last bar that opens before the cutoff (14:59 on normal days). No such entry bar: skip and count.
+- Skip a session only if a run of missing minutes inside it is longer than 15 (quiet minutes have no bar; do NOT use a total-missing-bars rule). Do NOT skip roll sessions: a roll takes effect at the session open, so within a session adjusted = raw.
+- Excluded sessions (holidays) skipped. Early-close sessions: held to their cutoff.
+- Prices: within-session adjusted (= raw). P&L in $ uses the ACTUAL price of that day (cost drag depends on the price level).
 
-## Config (config/validation.yaml)
-Add under gates, with comments:
-  g7_delay_bars: 1
-  g8: {drop_best_trades_share: 0.05}
-  g9: {resamples: 10000, ci: 0.90}
-  regime: {vol_lookback_sessions: 20, buckets: 3}
+## Volatility (known before entry)
+- RV_k = sum of squared 1-min log returns between consecutive bars inside session k.
+- sigma_D = sqrt(mean RV_k over the last 21 valid sessions D-21..D-1). Needs 21 valid prior sessions.
+- HIGH_D = 1 if sigma_D > median of sigma over the previous 252 sessions with a sigma value (strict). Needs 252 priors.
+- COMMON SAMPLE: V0, V1 and V2 are all evaluated ONLY on sessions where HIGH_D is defined (about mid-2011 onward), so the comparison is fair. Report the sample start date.
 
-## Verdict and records
-- Overall PASS now needs G0-G9 all PASS (G6 stays N/A for non-grid strategies as now).
-- journal/validation_runs.csv: add columns G7, G8, G9 plus the key numbers (delay_net, net_wo_best5pct, net_wo_best_year, best_year, ci_low, ci_high). Use the existing header migration; old rows get blank values for the new columns, and their recorded verdict is NOT recomputed (they stay as they were).
-- The markdown report gets a section per new gate and the regime table.
-- validator_version bump (e.g. 1.1.0) so old and new runs are distinguishable.
-- Re-run the exam for dummy-2.0.0 on nq and es ONLY if the plan says it is needed to prove the new gates on real data. If you do, say so; those runs count as family looks for "dummy" (that family is a control, so this is acceptable).
+## Variants (per market: ES sized in MES, NQ sized in MNQ)
+- V0: 1 contract every session.
+- V1: exposure = max(0, round(k / sigma_D)), with k calibrated once on the common dev sample so that the mean of k / sigma_D (unrounded, uncapped) = 1.0, then frozen. Report k.
+- V2: as V1, but 0 when HIGH_D = 1.
+- Caps C in {1, 2, 4}: exposure = min(C, exposure). V0 at cap C = C contracts every session (constant), so V0 is the plain long baseline at the same maximum size.
+- 18 cells (3 variants x 3 caps x 2 markets). These are dev variations, NOT validation looks. Log them in journal/precheck_runs.csv under family vm_idx.
+
+## Costs (per held session, one round trip per contract)
+- Base: 1 tick/side + $1.22 fee per round trip: MES $3.72, MNQ $2.22 per contract.
+- Stress: 2 ticks/side: MES $6.22, MNQ $3.22.
+- Take tick values and fees from config/contracts.yaml, not hard-coded.
+- One trade per held session whatever the size.
+
+## Outputs per cell, base and stress
+sessions held; annualised Sharpe of daily net $ (sqrt(252), zero-exposure days count as $0); mean and SD of daily net $; net $ by year 2010-2018 and the year rule (net without the best year > 0, best year <= 50% of positive years' net); cost drag %/yr by year (annual cost $ / average notional, notional = exposure x price x multiplier); average ES and NQ price per year.
+Topstep: run each cell's daily net $ series through research/topstep_sim.py with rolling starts (same settings as the validation exam's G5): expected net per attempt and Combine pass rate. Use the existing simulator API; say in the plan which function you call and how the daily series is passed.
+Files: results/precheck/vm_idx/<run_id>/summary.csv, yearly.csv, sessions.csv (per session: sigma_D, HIGH_D, exposures, gross and net $ per variant and cap), topstep.csv, report.txt.
+
+## Verdict (fixed before running, base costs, per market)
+- PASS to build: on ES or NQ, at the same cap: V1 Sharpe >= V0 Sharpe + 0.1, AND V2 Sharpe >= V1 Sharpe + 0.1, AND V2 expected net per attempt > V0's AND > 0, AND V2 passes the year rule.
+- KILL: (V1 < V0 + 0.1 or V2 < V1 + 0.1) at every cap on both markets, OR V2 expected net per attempt <= 0 at every cap on both markets.
+- Otherwise INCONCLUSIVE. No new variations.
+- The script prints the verdict with the numbers that decided it.
 
 ## Tests (synthetic, hand-checkable)
-- DelayedSignals: a signal at bar k fills at the open of bar k+2 instead of k+1; flats delayed too; stop/target unchanged; no signal lost or duplicated at session end (a signal queued at the last bar before cutoff is dropped, and counted).
-- G8 on a hand-made trade list: best-5% rounding, best year removal, pass and fail cases.
-- G9: a series with clearly positive mean passes, a zero-mean noisy series fails; same seed gives the same interval.
-- Regime: volatility uses only past closes (changing future bars does not change a day's bucket); tercile cut points correct.
-- Verdict: one failing new gate makes the overall verdict FAIL.
-- validation_runs.csv migration keeps old rows unchanged.
-- All existing tests still pass (never weaken a test).
+- Entry/exit bars: 17:00 entry (and the later-bar rule up to 17:05), 14:59 exit, early-close exit at the cutoff, Sunday 17:00 for Monday's session.
+- Missing-minute run > 15 skips; quiet minutes do not.
+- RV_k and sigma_D by hand; sigma_D uses only sessions before D (changing session D or later leaves it unchanged); HIGH_D strict and needs 252 priors.
+- Common sample: all variants use the same sessions.
+- k calibration gives mean k / sigma = 1.0; caps and rounding; exposure 0 has no cost.
+- Costs from config; base and stress; cost drag formula.
+- Year rule and verdict: a PASS, KILL and INCONCLUSIVE case.
+- Date guard and no holdout file opened.
+- All existing tests still pass.
 
-## Later round (do NOT build now, just list in result.md as next)
-Shuffled-data test, +-1 tick price noise test, deflated Sharpe / idea count, probability of backtest overfitting for grids.
-
----
-
-# Plan review (Build chat, 2026-12-03): APPROVED, build it
-
-Solid plan. Answers:
-1. Real-data proof: one --no-write exam of dummy-2.0.0 on nq, as you recommend. No new CSV rows. Paste its new-gate section (G7, G8, G9, regime tables) and runtime into result.md.
-2. G7: the inner strategy sees the real, lagging position. Keep it (that is what a late bot does).
-3. G9: the existing fixed-block bootstrap is fine. Write "moving-block bootstrap, block 5" in the yaml comment and the report so nobody thinks it is stationary.
-
-Also approved: the two existing-test fixture changes as described (they keep each test's meaning).
-In result.md also list the round-2 items as next (shuffled data, +-1 tick noise, deflated Sharpe / idea count, PBO).
+## Known limits (write in result.md)
+- Long-only: much of any result is market beta; V0 is there to separate timing from beta.
+- Daily round trip cost is large in 2010-2014 (ES ~1,150-2,000); smaller later.
+- Evidence is monthly stock factors; daily ES may differ.
