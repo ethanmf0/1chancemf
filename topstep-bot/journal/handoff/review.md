@@ -56,3 +56,18 @@ Tick or order-book data, scalping, replication of any strategy with a sample fro
 
 ## For each task
 Tests passing, files changed, what the result means in two sentences, and anything you were unsure about. Ask the owner before any decision not covered here.
+
+---
+
+# Plan review (Build chat for the owner, 2026-12-04): APPROVED, start with Task 1
+
+Answers:
+1. Task 1 scale and shapes: approved as proposed (MES 6/12/24, MNQ 20/40/80; symmetric, skewed rare-big-winner, high-win-rate fat-tail).
+2. Task 1 is synthetic: not a trial. meta.json only; nothing in trials.csv or topstep_sim_runs.csv.
+3. Task 2: option (b). Make ONE get_cost call (one day of ES ohlcv-1m), then STOP and ask the owner to check the Databento portal usage/billing page shows no charge. Only after the owner confirms, make the remaining get_cost / get_billable_size calls. stdlib urllib is fine (no new dependency). Never print or log the key.
+4. Task 3e: approved as proposed. Design-phase "pass" = (i) OOS R1-R3 stream net > 0 at 1 and 2 ticks AND persistence Spearman > 0 with p < 0.10. Report both nulls; CHECKPOINT C1 uses null (ii) (day-shuffle + random sign flip of each combo's gross P&L per block, costs kept), because a false pass means passing when there is no edge. Null (i)'s rate is reported beside it.
+5. Sealed writer loader: approved, with tests that sealed bars and sealed trades never reach any other code path (frames returned, logs, ledger, workbook, result.md).
+6. Ambiguities a-e: approved as stated. For (a), record in the report which Stage 1 horizon each setup x market uses (it follows the menu's wording "the horizon that passed in Stage 1").
+7. 500 shuffles: yes.
+
+Also approved: the optional trailing=False argument in research/topstep_sim.py (default unchanged, existing tests unchanged), config/procedures.yaml with a test that it matches the registered P1/P1b values, the eigenvalue effective N as a cross-check only, Hansen SPA with RC reported.

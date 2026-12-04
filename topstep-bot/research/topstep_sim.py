@@ -192,7 +192,9 @@ def _blocks(s: Series, start: int, last: int) -> int:
 
 def simulate_combine(s: Series, start: int, contracts: int, rules: Rules,
                      dll: bool = False, timeout: int = 60,
-                     trace: bool = False) -> CombineResult:
+                     trace: bool = False, trailing: bool = True) -> CombineResult:
+    """trailing=False: a what-if with a STATIC floor at start - MLL (the
+    real rule trails; used only to measure what the trailing rule costs)."""
     c = min(contracts, rules.cap_micro)
     bal = rules.start_balance
     peak = bal
@@ -222,7 +224,8 @@ def simulate_combine(s: Series, start: int, contracts: int, rules: Rules,
             tdays += 1
         if day > best:
             best = day
-        floor, peak = combine_floor_after_eod(floor, peak, bal, rules)
+        if trailing:
+            floor, peak = combine_floor_after_eod(floor, peak, bal, rules)
         if trace:
             floors.append(floor)
         profit = bal - rules.start_balance
@@ -281,7 +284,9 @@ class XfaResult:
 
 def simulate_xfa(s: Series, start: int, contracts: int, rules: Rules,
                  dll: bool = False, horizon: int = 120, policy: str = "asap",
-                 trace: bool = False) -> XfaResult:
+                 trace: bool = False, trailing: bool = True) -> XfaResult:
+    """trailing=False: what-if with a static floor at -MLL; the first payout
+    still sets it to 0."""
     bal = rules.x_start
     peak = bal
     floor = bal - rules.x_mll
@@ -314,7 +319,8 @@ def simulate_xfa(s: Series, start: int, contracts: int, rules: Rules,
                 balances.append(bal + low)
             break
         bal += day
-        floor, peak = xfa_floor_after_eod(floor, peak, bal, rules)
+        if trailing:
+            floor, peak = xfa_floor_after_eod(floor, peak, bal, rules)
         if day >= rules.win_min:
             wins += 1
         if wins >= rules.win_days and (
@@ -346,11 +352,13 @@ class Attempt:
 
 
 def run_attempt(s: Series, start: int, contracts: int, rules: Rules,
-                dll: bool, timeout: int, horizon: int, policy: str) -> Attempt:
-    cr = simulate_combine(s, start, contracts, rules, dll, timeout)
+                dll: bool, timeout: int, horizon: int, policy: str,
+                trailing: bool = True) -> Attempt:
+    cr = simulate_combine(s, start, contracts, rules, dll, timeout, trailing=trailing)
     if cr.outcome != "pass":
         return Attempt(cr.outcome, cr.days, cr.fees, 0.0, 0, False)
-    xr = simulate_xfa(s, cr.end + 1, contracts, rules, dll, horizon, policy)
+    xr = simulate_xfa(s, cr.end + 1, contracts, rules, dll, horizon, policy,
+                      trailing=trailing)
     return Attempt("pass", cr.days, cr.fees, xr.trader_paid, len(xr.payouts),
                    xr.breached)
 
@@ -415,8 +423,8 @@ def make_paths(n: int, n_paths: int, length: int, block: int, seed: int):
 
 def run_bootstrap(path_series: list, contracts: int, rules: Rules,
                   dll: bool = False, timeout: int = 60, horizon: int = 120,
-                  policy: str = "asap"):
-    att = [run_attempt(p, 0, contracts, rules, dll, timeout, horizon, policy)
+                  policy: str = "asap", trailing: bool = True):
+    att = [run_attempt(p, 0, contracts, rules, dll, timeout, horizon, policy, trailing)
            for p in path_series]
     return aggregate(att)
 

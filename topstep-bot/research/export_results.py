@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import re
 import statistics
@@ -658,10 +659,24 @@ def ideas_tab(wb, ideas: list):
     ws.freeze_panes = ws.cell(HR + 1, 1)
 
 
-def definitions_tab(wb):
+def breakeven_rows(root: Path) -> list:
+    """One Definitions row per market from the latest break-even edge map
+    (results/breakeven/<run_id>/meta.json), or none."""
+    runs = sorted(p for p in (root / "results" / "breakeven").glob("*/meta.json"))
+    if not runs:
+        return []
+    meta = json.loads(runs[-1].read_text(encoding="utf-8"))
+    return [(f"Break-even edge, {m} (synthetic)",
+             f"{h[0].upper()}{h[1:]}. E = net ticks per trade after costs; 10 micros; run "
+             f"{meta['run_id']}, see journal/results/breakeven_edge_map.md.",
+             "Break-even map") for m, h in meta.get("headline", {}).items()]
+
+
+def definitions_tab(wb, root: Path | None = None):
     ws = wb.create_sheet(sheet_name(wb, "Definitions"))
     title(ws, "Definitions", "What each column means and how it is calculated.", None, 3)
-    table(ws, HR, ["Term", "Meaning", "Comes from"], [list(d) for d in DEFINITIONS], [None] * 3,
+    rows = [list(d) for d in DEFINITIONS] + ([list(r) for r in breakeven_rows(root)] if root else [])
+    table(ws, HR, ["Term", "Meaning", "Comes from"], rows, [None] * 3,
           widths=[34, 100, 18], wrap_cols=(2,))
     ws.freeze_panes = ws.cell(HR + 1, 1)
 
@@ -837,7 +852,7 @@ def build(root: Path) -> Workbook:
     vblock = validation_tab(wb, src.validation)
     run_history_tab(wb, root, src)
     ideas_tab(wb, raw["ideas"])
-    definitions_tab(wb)
+    definitions_tab(wb, root)
     summary_tab(ws_sum, root, src, notes, order, blocks, vblock, raw["lessons"])
 
     for ws in wb.worksheets:

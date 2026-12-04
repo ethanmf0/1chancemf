@@ -424,3 +424,17 @@ def test_stage1_tab_from_the_latest_tests_csv(root):
     hist = wb["Run history"]
     kinds = [hist.cell(r, 1).value for r in range(ex.HR + 1, hist.max_row + 1)]
     assert kinds.count("Stage 1 scan") == 2
+
+
+def test_definitions_show_latest_breakeven_headline(root):
+    import json
+    for run, text in (("20260101-000000_breakeven", "old"), ("20260102-000000_breakeven", "new")):
+        d = root / "results" / "breakeven" / run
+        d.mkdir(parents=True)
+        (d / "meta.json").write_text(json.dumps({"run_id": run, "headline": {"MES": f"{text} 1.23"}}),
+                                     encoding="utf-8")
+    ws = export(root)["Definitions"]
+    vals = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
+    assert "Break-even edge, MES (synthetic)" in vals
+    assert any(v.startswith("New 1.23") for v in vals)
+    assert not any(v.startswith("Old 1.23") for v in vals)
