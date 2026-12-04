@@ -58,3 +58,27 @@ Unsure about / limits:
 - E is centred exactly in strategy streams (no sampling luck in the mean); the null is not centred, as the
   matched-random null.
 - The headline takes the hardest reachable cell per frequency; the full per-cell table is in the report.
+
+## Task 2: data-cost quotes (2026-12-04)
+
+Report: journal/results/data_cost_quotes.md. Raw answers: results/cost_quotes/ (probe, first run, final run).
+Nothing bought or downloaded. Only metadata.get_cost / get_billable_size were called (allow-list in code); the
+owner confirmed on the portal that the one-day probe caused no charge before the rest ran.
+
+Quotes (ohlcv-1m, parent symbology): dev window 2010-06-06..2018-12-31 / to 2026-11-28:
+RTY $1.72 / $13.45 (CME RTY only from mid-2017), YM $11.81 / $24.00, 6E $14.00 / $28.61, ZN $12.35 / $24.91,
+CL $130.79 / $329.79, GC $26.48 / $58.53; ES mbp-1 for June 2018 $9.67. Against ~$66 credit: RTY+YM+6E+ZN dev
+window $39.88; RTY+YM+ZN to latest $62.36; CL fits in no window.
+
+Files changed: research/cost_quotes.py (new), tests/test_cost_quotes.py (new, 7 tests: endpoint allow-list, key
+never in URL/output/file, probe = one call, full run refused without the owner flag, no open-ended window).
+
+What it means: the four cheaper second markets (RTY, YM, 6E, ZN) fit the remaining credit for the development
+window together, or two to three of them for the full history; CL does not fit as quoted. RTY has little
+pre-2017 history on CME, so it cannot replicate the 2010-2018 development design.
+
+Unsure about:
+- A first run left `end` empty for "latest", which Databento treats as a short window (tiny quotes, RTY 422). Fixed
+  with an explicit end (2026-11-28) and rerun; both runs are kept. All calls were free metadata quotes.
+- Parent `.FUT` includes spreads; continuous symbols (e.g. CL.c.0) were not quoted and may be much cheaper.
+- Economic-calendar sources are listed from general knowledge, not fetched; config/events.yaml is a plan only.
