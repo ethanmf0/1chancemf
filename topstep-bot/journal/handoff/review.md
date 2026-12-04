@@ -1,0 +1,58 @@
+# Brief: verification round before any further strategy building (Tasks 1-5)
+
+From: owner (Ethan), Strategy Research chat and outside deep research, checked and adjusted by the Build chat, 2026-12-04.
+Read CLAUDE.md first. Opus writes the plan to journal/handoff/plan.md, then STOP for owner approval before building. Sonnet builds. /clear between tasks. Commit after each task. Results to journal/handoff/result.md (one section per task, appended as you go). Checkpoint after EACH task: report and wait for "continue" before starting the next.
+
+## Spec files (in the repo)
+- journal/research/setup-trigger-exit-menu.md (menu v1: setups S1-S8, triggers T1-T7, exits E1-E6, Stage 1 result)
+- journal/research/adaptive-procedure-and-menu-versions.md (procedures P1 and P1b, rounds R1-R6, the seal, pass criteria PA-PF, counting)
+If either is missing, stop and say so.
+
+## ALREADY BUILT (reuse and extend; do NOT rebuild; read these before planning)
+- Seal: config/research.yaml (seal.frozen: false) and research/seal.py (the ONE seal check; components/data.py, run_grid and the pre-checks call it; tests exist). Extend it to the sealed trade partition (Task 4). Do not create a second flag.
+- Test budget: journal/trials.csv (trial ledger, research/trials.py) with daily series in results/trials/<trial_id>.parquet. This IS the test budget file; log every combo, test and look there (add columns if needed, e.g. menu_version, procedure, look_id).
+- research/overfit.py already has effective_n (average-linkage clustering on 1 - rho), deflated_sharpe (paper example reproduced) and pbo (CSCV), all tested. Task 3 (a)-(c) = reuse these (document the method; add an eigenvalue-based effective N only as a cross-check if cheap).
+- components/: base.py (Setup, Trigger/Exit stubs), features.py (per-session features), setups.py (S1-S8, tested, no look-ahead), data.py (sealed loader). Triggers T1-T7 and exits E1-E6 go here.
+- research/backtester.py (fills, costs, stop-first, flat 15:00 CT, no trades across rolls), research/topstep_sim.py (Combine + XFA), research/validation.py (exam, gates G0-G13), research/export_results.py (workbook; refresh after runs).
+
+## HARD RULES
+1. 2016-01-01 to 2018-12-31 is SEALED. No script may read, summarise, plot or print anything from it until the owner sets seal.frozen: true in config/research.yaml. Enforced through research/seal.py; loading the sealed trade partition raises unless frozen. Add a test proving it.
+2. 2019+ data is not touched in this round.
+3. Do not buy or download any Databento data. Only free cost-quote calls (metadata.get_cost / get_billable_size). Before calling, check the Databento docs that the call does not bill and quote the doc line in the plan; if unsure, ask.
+4. Every combination, test and look is logged and counted in journal/trials.csv. Do not edit P1 or P1b; any change is a new procedure (P2...) and needs owner approval.
+5. Honest reporting: failures and stand-aside results stated as they are. No tuning against results.
+6. CLAUDE.md rules still apply (config/topstep_50k.yaml and config/risk.yaml are not changed without asking).
+
+## Corrections the Build chat made to the original task text
+- Missing-bar rule: the menu doc's "more than 5 missing bars" is NOT used. Use the implemented rule (skip only if a run of missing minutes > 15 inside RTH), as Stage 1 does. A note in the menu doc says so.
+- "Gate G1" in Task 5 is renamed CHECKPOINT C1 (G1 is a validation exam gate).
+- API fee: research/topstep_sim.py includes the $49 monthly blocks and the $149 activation, but NOT the TopstepX API subscription (about $14.50/month with code "topstep"). It is one subscription per trader, not per account. In Task 1 model it as a separate monthly cost parameter in the analysis (default $14.50, shown with and without), not by editing config/topstep_50k.yaml.
+
+## ORDER OF WORK
+Tasks 1 and 2 are small and independent; then 3, 4, 5. Checkpoint after each.
+
+### Task 1: break-even edge map (no new data)
+Using research/topstep_sim.py, build synthetic net-P&L streams parameterised by trades per day (1, 3, 6), net expectancy per trade (ticks), win rate and payoff shape (include a skewed rare-big-winner shape and a high-win-rate fat-tail shape), at 10 micros as placeholder sizing, for MES and MNQ. Costs: $49 per 30-day block per attempt, $149 activation on passing, resets, plus the API fee as above. Output: expected net $ per Topstep attempt vs net expectancy per trade; the minimum net expectancy per trade (MES and MNQ, in ticks) and the daily Sharpe at which expected net per attempt > 0, and where it also beats the matched-random null p95 (G5 definition). Show the effect of the 55% consistency rule and of the trailing drawdown separately (switch each off in turn). Deliverable: journal/results/breakeven_edge_map.md (plus the data behind it in results/). Purpose: one concrete number every candidate must clear. Add it to the workbook's Definitions or Summary if simple.
+
+### Task 2: data-cost quotes only (parallel, small)
+Free cost quotes for ohlcv-1m: RTY and YM (and 6E, ZN, CL, GC if cheap to quote) for 2010-06-06 to 2018-12-31 and for 2010-06-06 to latest; plus an MBP-1 quote for ES for one sample month. Table with the remaining credit (about $66, expiring about late May 2027). Buy nothing. Also list free official sources for economic release times (BLS, Fed) with a plan to store them in config. API key from .env only. Deliverable: journal/results/data_cost_quotes.md.
+
+### Task 3: multiple-testing toolkit (only the missing parts)
+(a)-(c) reuse research/overfit.py (see above). Build:
+(d) White Reality Check and/or Hansen SPA via stationary or moving-block bootstrap on a combo return matrix (state which and why).
+(e) Procedure-level null: shuffle whole trading days (all combos' P&L for a day move together, block bootstrap, so cross-combo correlation stays and time structure is destroyed), re-run the rounds on each shuffled dataset, and record how often P1 and P1b pass their design-phase screens. At least 200 shuffles; it works on stored per-combo daily P&L, so no re-backtesting (propose a cheaper implementation in the plan if needed).
+Sanity test: on pure-noise combo matrices the false-pass rate must be at most 5%; if it is not, report it and stop.
+Unit tests on synthetic data for (d) and (e).
+
+### Task 4: combo engine with sealed storage
+Implement triggers T1-T7 and exits E1-E6 (incl. the 13 Stage 3 exit variants) in components/, and all 2,744 combos from menu v1 exactly as written (setup variant x trigger x exit x market, section 4.1 of the procedures doc). One backtest per combo over all dev data, trades stored in two partitions: design (up to 2015-12-31) and sealed (2016-01-01 onward), sealed partition guarded by research/seal.py. Parity with research/backtester.py (fills, costs, stop-first, flat 15:00 CT, no trades across rolls). Look-ahead tests for every setup and trigger. Every combo logged in journal/trials.csv (menu_version v1). The procedure runner takes the universe as a config so a subset can run later without rebuilding. Report runtime, trade counts per combo and per year (design partition ONLY; nothing about 2016-2018, not even counts).
+
+### Task 5: design-phase run (R1-R3 only)
+Select on 2010-2012 trade 2013; 2011-2013 trade 2014; 2012-2014 trade 2015. Run P1 and P1b exactly as registered on the design partition. Report: eligible cells per round, stand-aside rounds, selected cells, combined trade count, effective independent trials, deflated Sharpe, PBO, and the persistence screen (pooled Spearman between training-window Sharpe and next-year Sharpe across all cells meeting eligibility rule 1, with permutation p-value). Log the run as design look D1 for each procedure.
+CHECKPOINT C1 (owner's thresholds; the owner may change them before the run): continue only if the persistence screen has Spearman > 0 with permutation p < 0.10 AND the procedure-level null false-pass rate (Task 3e) is at most 5%. If C1 fails: stop, write the report, do not open the sealed partition, wait for the owner. If C1 passes: still stop and wait for the owner's explicit decision to freeze. Never run the inner exam (R4-R6) without that decision.
+
+## NOT IN SCOPE
+Tick or order-book data, scalping, replication of any strategy with a sample from 2019 or later, any 2019+ or 2023+ data, other prop firms, personal brokerage accounts.
+
+## For each task
+Tests passing, files changed, what the result means in two sentences, and anything you were unsure about. Ask the owner before any decision not covered here.
