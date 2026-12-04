@@ -1,0 +1,57 @@
+# Procedures P1 and P1b exactly as pre-registered on 2026-12-03 13:03
+# (journal/research/adaptive-procedure-and-menu-versions.md, section 4).
+# DO NOT EDIT: any change is a new procedure (P2, ...) and needs owner approval.
+# tests/test_procedure.py checks these values against the registered text.
+
+registered: "2026-12-03 13:03"
+menu_version: v1
+
+rounds:                       # select on [train_start, train_end], trade trade_year
+  R1: {train_start: "2010-06-07", train_end: "2012-12-31", trade_year: 2013, use: design}
+  R2: {train_start: "2011-01-01", train_end: "2013-12-31", trade_year: 2014, use: design}
+  R3: {train_start: "2012-01-01", train_end: "2014-12-31", trade_year: 2015, use: design}
+  R4: {train_start: "2013-01-01", train_end: "2015-12-31", trade_year: 2016, use: sealed}
+  R5: {train_start: "2014-01-01", train_end: "2016-12-31", trade_year: 2017, use: sealed}
+  R6: {train_start: "2015-01-01", train_end: "2017-12-31", trade_year: 2018, use: sealed}
+
+common:
+  rule1_min_trades: {R1: 65, R2: 75, R3: 75, R4: 75, R5: 75, R6: 75}   # >= 25 per year of window
+  rule1_min_per_full_year: 15
+  rule1_min_partial_2010: 8
+  rule5_min_positive_years: 2
+  rule5_max_year_share: 0.50        # of the window's total net (reading, see below)
+  rule6_drop_best_share: 0.05
+  sharpe_periods: 252               # annualised Sharpe of daily net, 1 micro, 0 on no-trade days
+  top_n: 3
+  max_corr: 0.70                    # skip a cell whose training daily P&L correlates > this
+  base_slippage_ticks: 1
+  stress_slippage_ticks: 2
+
+procedures:
+  P1:  {min_gross_ticks: {es: 6.0, nq: 8.8}, min_t: 3.0}    # 2.0 x round trip (MES 3, MNQ 4.4)
+  P1b: {min_gross_ticks: {es: 4.5, nq: 6.6}, min_t: 2.0}    # 1.5 x round trip
+
+# Design-phase screen (owner decision 2026-12-04, plan review answer 4) and
+# CHECKPOINT C1 thresholds (owner may change them before the run).
+design_screen:
+  oos_net_positive_at: [1, 2]       # concatenated R1-R3 stream net > 0 at 1 and 2 ticks per side
+  persistence_min_spearman: 0.0     # strictly greater
+  persistence_max_p: 0.10
+  permutations: 10000               # real run
+  permutations_null: 2000           # inside each null shuffle (p resolution 0.0005)
+  seed: 1
+
+proc_null:                          # Task 3e
+  shuffles: 500
+  mean_block_days: 5
+  seed: 1
+
+# Readings of points the registered text leaves open (recorded 2026-12-04, Build chat):
+# - Rule 5 "no single year > 50% of positive net": positive net = the window's total net (at 1 tick).
+# - Rule 4 t-statistic: mean net per trade at 1 tick / (sd / sqrt(n)), sd with ddof 1.
+# - A cell's best exit (ranking and persistence): highest training Sharpe among the cell's exits that
+#   meet the rules in question (all six for ranking, rule 1 only for persistence); ties: higher t.
+# - Trading (4.5): trades taken in entry-time order; on the same entry minute the higher-ranked cell
+#   wins; a signal while any position is open is skipped (no pre-emption). An entry at the same minute
+#   as the previous exit is allowed.
+# - Sharpe of a series with zero variance (e.g. no trades in a year) = 0.

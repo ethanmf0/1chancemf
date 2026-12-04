@@ -14,6 +14,17 @@
   threshold; trials without a series count as their own cluster.
 - Probability of backtest overfitting by combinatorially symmetric cross-
   validation (Bailey, Borwein, Lopez de Prado and Zhu 2017).
+- Eigenvalue effective number of tests (Li and Ji 2005): M = sum over the
+  eigenvalues l of the correlation matrix of I(l >= 1) + (l - floor(l)). A
+  CROSS-CHECK only, reported next to the clustering count, never in its place.
+- Hansen's Superior Predictive Ability test (Hansen 2005) with White's Reality
+  Check (White 2000) from the same bootstrap. Benchmark = flat (0 P&L), so the
+  loss differentials are the combos' own daily net P&L. Stationary bootstrap
+  (Politis and Romano 1994), mean block 5 days: daily P&L is mildly dependent
+  and the stationary bootstrap keeps the resample stationary. SPA is the main
+  number because the universe holds many poor or irrelevant combos, which
+  inflate White's p-value but not SPA's (studentised, and poor models are
+  recentred out). Studentisation: omega_k = bootstrap std of sqrt(n) mean.
 """
 from __future__ import annotations
 
@@ -151,3 +162,80 @@ def pbo(matrix, blocks: int = 16) -> dict:
             "n_variants": N, "n_obs": size * blocks,
             "logit_median": float(np.median(logits)),
             "is_best_sr": x, "oos_best_sr": y}
+
+
+# ---------------------------------------------------------------- eigenvalue effective N
+
+def effective_n_eigen(matrix, min_std: float = 0.0) -> dict:
+    """Li and Ji (2005) effective number of tests from a T x N matrix of daily
+    series (columns = trials). Constant columns are dropped (counted as
+    their own test)."""
+    M = np.nan_to_num(np.asarray(matrix, dtype=float))
+    sd = M.std(axis=0)
+    keep = sd > min_std
+    n_const = int((~keep).sum())
+    if keep.sum() == 0:
+        return {"n_eff": float(n_const), "n_raw": M.shape[1], "n_constant": n_const}
+    if keep.sum() == 1:
+        return {"n_eff": 1.0 + n_const, "n_raw": M.shape[1], "n_constant": n_const}
+    c = np.corrcoef(M[:, keep], rowvar=False)
+    m = li_ji(np.linalg.eigvalsh(c))
+    return {"n_eff": m + n_const, "n_raw": M.shape[1], "n_constant": n_const}
+
+
+def li_ji(eigenvalues) -> float:
+    """sum I(l >= 1) + (l - floor l). Note the formula's known jump: an
+    eigenvalue just below an integer k adds about 1 more than one at k."""
+    lam = np.round(np.abs(np.asarray(eigenvalues, dtype=float)), 9)    # 19.9999999 -> 20
+    return float(np.sum((lam >= 1).astype(float) + (lam - np.floor(lam))))
+
+
+# ---------------------------------------------------------------- SPA / Reality Check
+
+def stationary_bootstrap_indices(n: int, n_boot: int, mean_block: float, rng) -> np.ndarray:
+    """(n_boot, n) row indices of the Politis-Romano stationary bootstrap
+    (circular): each step starts a new block with probability 1/mean_block."""
+    p = 1.0 / mean_block
+    idx = np.empty((n_boot, n), dtype=np.int64)
+    idx[:, 0] = rng.integers(0, n, n_boot)
+    new = rng.random((n_boot, n)) < p
+    starts = rng.integers(0, n, (n_boot, n))
+    for t in range(1, n):
+        idx[:, t] = np.where(new[:, t], starts[:, t], (idx[:, t - 1] + 1) % n)
+    return idx
+
+
+def spa_test(matrix, n_boot: int = 2000, mean_block: float = 5.0, seed: int = 1) -> dict:
+    """Hansen SPA (consistent, lower and upper p) and White RC p for H0: no
+    column has a positive mean daily P&L. matrix: T x N daily net P&L
+    (benchmark 0). Bootstrap means computed from resample weights."""
+    X = np.nan_to_num(np.asarray(matrix, dtype=float))
+    n, N = X.shape
+    rng = np.random.default_rng(seed)
+    d = X.mean(axis=0)
+    idx = stationary_bootstrap_indices(n, n_boot, mean_block, rng)
+    W = np.zeros((n_boot, n))
+    np.add.at(W, (np.arange(n_boot)[:, None], idx), 1.0)
+    boot = W @ X / n                                    # (n_boot, N) resample means
+    sq = math.sqrt(n)
+    omega = (boot * sq).std(axis=0, ddof=1)
+    ok = omega > 0
+    if not ok.any():
+        return {"spa_p": 1.0, "spa_p_lower": 1.0, "spa_p_upper": 1.0, "rc_p": 1.0,
+                "n_models": N, "n_boot": n_boot, "mean_block": mean_block, "best": None}
+    t_obs = np.where(ok, sq * d / np.where(ok, omega, 1.0), -np.inf)
+    T = max(float(t_obs.max()), 0.0)
+    thr = -math.sqrt(2 * math.log(math.log(n)))
+    mu_c = np.where(t_obs >= thr, d, 0.0)              # consistent: recentre poor models out
+    mu_l = np.maximum(d, 0.0)                           # lower: recentre every model
+    out = {}
+    for name, mu in (("spa_p", mu_c), ("spa_p_lower", mu_l), ("spa_p_upper", np.zeros(N))):
+        z = np.where(ok, sq * (boot - mu) / np.where(ok, omega, 1.0), -np.inf)
+        tb = np.maximum(z.max(axis=1), 0.0)
+        out[name] = float((1 + np.sum(tb >= T)) / (1 + n_boot))
+    rc_obs = float((sq * d).max())
+    rc_boot = (sq * (boot - d)).max(axis=1)
+    out["rc_p"] = float((1 + np.sum(rc_boot >= rc_obs)) / (1 + n_boot))
+    out.update(n_models=N, n_boot=n_boot, mean_block=mean_block, best=int(np.argmax(t_obs)),
+               t_max=T)
+    return out

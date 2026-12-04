@@ -82,3 +82,48 @@ Unsure about:
   with an explicit end (2026-11-28) and rerun; both runs are kept. All calls were free metadata quotes.
 - Parent `.FUT` includes spreads; continuous symbols (e.g. CL.c.0) were not quoted and may be much cheaper.
 - Economic-calendar sources are listed from general knowledge, not fetched; config/events.yaml is a plan only.
+
+## Task 3: multiple-testing toolkit (2026-12-04)
+
+Built (synthetic data only; nothing from the market data was read):
+- (a)-(c) reused: overfit.effective_n (clustering), deflated_sharpe, pbo. Added overfit.effective_n_eigen (Li and
+  Ji 2005) as a cross-check only; note the formula jumps by ~1 when an eigenvalue sits just below an integer.
+- (d) overfit.spa_test: Hansen SPA (consistent, lower, upper p) with White's Reality Check p from the same
+  bootstrap. Stationary bootstrap (Politis-Romano), mean block 5 days, benchmark flat. SPA is the main number
+  because the universe has many poor combos, which inflate RC's p (shown in a test) but not SPA's.
+- research/procedure.py: P1 and P1b as registered (config/procedures.yaml, with a test against the registered
+  values), working on stored per-combo trades through a "view" (which source day fills each calendar slot, and a
+  sign per slot). The same code runs the real design run (Task 5) and every null draw.
+- (e) research/proc_null.py: null (i) shuffle = stationary block bootstrap of whole days (mean 5), all combos move
+  together; null (ii) shuffle_flip = the same plus a random sign per block on every combo's gross P&L, costs kept.
+  500 shuffles each are configured; they run in Task 5 on the real trades. ~0.5 s per draw at 2,744 combos.
+- Readings of points the registered text leaves open are recorded in config/procedures.yaml (rule 5 "positive net"
+  = window total net; conflict rule; best exit per cell; zero-variance Sharpe = 0). The YAML key is `proc_null`
+  (`null:` parses as a None key).
+
+Sanity (brief: false-pass rate on pure noise <= 5%): run 20261204-203203_sanity, 200 noise universes of 2,744
+combos (28 trigger groups x 7 setup cells x 14 exits, correlated as in the real menu, gross mean 0, real costs).
+- Design-screen false-pass rate: P1 0.0%, P1b 0.5%. Within the 5% limit.
+- BUT the persistence screen passed (Spearman > 0, p < 0.10) in 200 of 200 noise draws; Spearman 0.30-0.65,
+  median 0.52. The low false-pass rate comes only from the OOS-net leg: on noise P1 stands aside in 2.99 of 3
+  rounds and P1b in 2.86.
+- Cause (verified): the screen ranks NET Sharpe. With no edge, a cell's net Sharpe is about -cost x trade rate /
+  spread, a fixed property of the cell (trade frequency; ES vs NQ cost relative to spread), so it persists from
+  year to year. With costs set to 0 on the same noise (50 draws), persistence p < 0.10 in 8% of draws, median
+  Spearman 0.001, as a null should.
+- Consequence: as registered, PE and the persistence half of CHECKPOINT C1 will very likely "pass" on the real
+  data whether or not any edge persists. Null (ii) keeps costs, so it reproduces the same artefact rather than
+  calibrating it away. Owner decision needed before Task 5 (see the checkpoint message). Nothing changed.
+
+Files changed: research/overfit.py (eigen effective N, stationary bootstrap, SPA/RC), research/procedure.py (new),
+research/proc_null.py (new), config/procedures.yaml (new), tests/test_spa.py (6), tests/test_procedure.py (11),
+tests/test_proc_null.py (5). Full suite 453 passed.
+
+What it means: the toolkit works and the false-pass rate is under 5% on noise, but only because noise rarely
+survives the eligibility rules; the persistence screen as defined measures cost drag, not skill, and cannot
+support the C1 decision until its definition is fixed by the owner.
+
+Unsure about:
+- The synthetic universe's correlation structure is my construction (group/cell/exit correlations, t4 tails,
+  trade rates 0.25-0.9 a day); real combos may be more or less correlated.
+- SPA/RC p-values use 2,000 resamples by default; the persistence p inside null draws uses 2,000 permutations.
