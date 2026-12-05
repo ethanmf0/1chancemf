@@ -2,6 +2,7 @@ import dataclasses
 import math
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from research import breakeven_map as bm
@@ -113,3 +114,51 @@ def test_small_run_end_to_end(tmp_path):
     assert rc == 0
     txt = rep.read_text(encoding="utf-8")
     assert "SYNTHETIC" in txt and "MES" in txt
+
+
+# ---------------------------------------------------------------- one mini beside ten micros
+
+def test_costs_come_from_the_contract_file():
+    got = {m: bm.MARKETS[m]["cost_rt_ticks"] for m in ("MES", "MNQ", "ES", "NQ")}
+    assert got == {"MES": 3.0, "MNQ": 4.4, "ES": 2.3, "NQ": 2.8}
+    for mini, micro in (("ES", "MES"), ("NQ", "MNQ")):
+        a, b = bm.MARKETS[mini], bm.MARKETS[micro]
+        # simulated in micro-equivalents: same $ per tick and spreads as ten micros
+        assert (a["tick_value"], a["scales"]) == (b["tick_value"], b["scales"])
+
+
+def test_mini_run_shares_the_strategy_draws_and_reports_the_difference(tmp_path):
+    rep = tmp_path / "r.md"
+    rc = bm.main(["--markets", "MES", "ES", "--paths", "40", "--null-seeds", "3", "--stream", "400",
+                  "--e-min", "0", "--e-max", "2", "--e-step", "1", "--out", str(tmp_path),
+                  "--report", str(rep)])
+    assert rc == 0
+    run = next(tmp_path.glob("*_breakeven"))
+    g = pd.read_csv(run / "grid.csv")
+    on_grid = g[g.E.isin([0.0, 1.0, 2.0])].set_index(["shape", "n_per_day", "scale", "variant", "E"])
+    pd.testing.assert_frame_equal(on_grid[on_grid.market == "MES"].drop(columns="market").sort_index(),
+                                  on_grid[on_grid.market == "ES"].drop(columns="market").sort_index())
+    # the zero-edge null is where the fee acts. Its money per attempt can move either way:
+    # a stream that loses less survives longer and pays more monthly fees
+    null = pd.read_csv(run / "null.csv").set_index(["market", "shape", "n_per_day", "scale", "variant"]).sort_index()
+    assert not np.allclose(null.loc["ES", "null_mean_exp_net"], null.loc["MES", "null_mean_exp_net"])
+    txt = rep.read_text(encoding="utf-8")
+    assert "## One mini against ten micros" in txt and "index points" in txt and "10-micro steps" in txt
+
+
+def test_mini_needs_ten_micro_equivalents(tmp_path):
+    with pytest.raises(SystemExit):
+        bm.main(["--markets", "ES", "--contracts", "3", "--out", str(tmp_path)])
+
+
+def test_mini_table_by_hand():
+    base = {"shape": "symmetric", "n_per_day": 3, "scale": 6.0, "variant": "base"}
+    be = pd.DataFrame([{**base, "market": "MES", "be_positive_api": 0.75, "be_beats_null_api": 0.75},
+                       {**base, "market": "ES", "be_positive_api": 0.75, "be_beats_null_api": 1.00}])
+    r = bm.mini_table(be, bm.MARKETS, -2.0).iloc[0]
+    assert (r.market, r.micro) == ("ES", "MES")
+    assert (r.net_ticks, r.net_points, r.diff_net_ticks) == ("1.00", "0.250", "+0.25")
+    assert r.diff_gross_ticks == "-0.45"                       # (1.00 + 2.3) - (0.75 + 3.0)
+    be.loc[1, "be_beats_null_api"] = np.nan                    # not reached: no difference
+    r = bm.mini_table(be, bm.MARKETS, -2.0).iloc[0]
+    assert (r.net_ticks, r.net_points, r.diff_net_ticks, r.diff_gross_ticks) == ("> max", "n/a", "n/a", "n/a")

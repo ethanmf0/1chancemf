@@ -36,6 +36,16 @@ Break-even 1: smallest E with expected net per attempt > 0.
 Break-even 2: smallest E with expected net > 0 AND > null p95 AND pass % >
 null p95 pass % (G5). Both found on a 0.25-tick grid, then bisected to 0.05.
 
+Minis (brief 2026-12-05): ES / NQ = ONE mini, set against ten MES / MNQ: the
+same exposure, spreads in index points, shapes, trade counts, random draws and
+rule variants. Only the fee differs. The mini is simulated as ten
+micro-equivalents (Topstep counts micros 10:1), so it needs --contracts 10.
+E is NET of costs, so a strategy stream at a given E is identical for both;
+the fee moves the zero-edge null and the GROSS edge needed (E + round trip).
+
+Round trip in ticks = round(2 + round-turn fee / tick value, 1), fees from
+config/contracts.yaml.
+
 Not a trial: synthetic, nothing goes to journal/trials.csv.
 
 Usage:  python -m research.breakeven_map [--null-seeds 100 --paths 1000]
@@ -59,15 +69,20 @@ sys.path.insert(0, str(ROOT))
 
 from research import topstep_sim as ts  # noqa: E402
 from research.backtester import git_state  # noqa: E402
+from research.market_constants import round_trip_ticks  # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 RESULTS = ROOT / "results" / "breakeven"
 REPORT = ROOT / "journal" / "results" / "breakeven_edge_map.md"
 
-MARKETS = {  # $ per tick at 1 micro, round-trip cost in ticks (1 tick/side + fees)
-    "MES": {"tick_value": 1.25, "cost_rt_ticks": 3.0, "scales": (6, 12, 24)},
-    "MNQ": {"tick_value": 0.50, "cost_rt_ticks": 4.4, "scales": (20, 40, 80)},
+MARKETS = {  # $ per tick at 1 micro(-equivalent), round-trip cost in ticks (1 tick/side + fees)
+    "MES": {"tick_value": 1.25, "cost_rt_ticks": round_trip_ticks("MES"), "scales": (6, 12, 24)},
+    "MNQ": {"tick_value": 0.50, "cost_rt_ticks": round_trip_ticks("MNQ"), "scales": (20, 40, 80)},
 }
+MINIS = {"ES": "MES", "NQ": "MNQ"}      # one mini = ten of this micro
+for _mini, _micro in MINIS.items():
+    MARKETS[_mini] = {**MARKETS[_micro], "cost_rt_ticks": round_trip_ticks(_mini)}
+TICK_POINTS = 0.25
 TRADES_PER_DAY = (1, 3, 6)
 VARIANTS = ("base", "no_consistency", "no_trailing")
 CAL_PER_SESSION = 365 / 252
@@ -353,22 +368,84 @@ def fmt(e):
     return f"{e:.2f}"
 
 
+def mini_table(be: pd.DataFrame, markets: dict, e_min: float) -> pd.DataFrame:
+    """Base rules, per mini cell with its micro twin: the minimum net E (null
+    p95 + API fee) in ticks and index points, and mini minus ten micros in net
+    ticks and in gross ticks (net E + round trip)."""
+    E_FLOOR[0] = e_min
+    keys = ["shape", "n_per_day", "scale"]
+    b = be[be.variant == "base"]
+    rows = []
+    for mini, micro in MINIS.items():
+        twin = b[b.market == micro].set_index(keys)
+        for _, r in b[b.market == mini].iterrows():
+            k = tuple(r[x] for x in keys)
+            if k not in twin.index:
+                continue
+            a, c = none(r.be_beats_null_api), none(twin.loc[k, "be_beats_null_api"])
+            exact = all(v is not None and v > e_min + 1e-9 for v in (a, c))
+            gross = (a + markets[mini]["cost_rt_ticks"]) - (c + markets[micro]["cost_rt_ticks"]) if exact else None
+            rows.append({"market": mini, "micro": micro, **dict(zip(keys, k)),
+                         "micro_net_ticks": fmt(c), "net_ticks": fmt(a),
+                         "net_points": f"{a * TICK_POINTS:.3f}" if a is not None and a > e_min + 1e-9 else "n/a",
+                         "diff_net_ticks": f"{a - c:+.2f}" if exact else "n/a",
+                         "diff_gross_ticks": f"{gross:+.2f}" if exact else "n/a",
+                         "diff": a - c if exact else float("nan")})
+    return pd.DataFrame(rows)
+
+
+def mini_section(be: pd.DataFrame, meta: dict) -> list:
+    t = mini_table(be, meta["markets"], float(meta["e_min"]))
+    if t.empty:
+        return []
+    mk = meta["markets"]
+    L = ["", "## One mini against ten micros (base rules, null p95 + API fee)", "",
+         "Same exposure, same synthetic draws; only the fee differs. Round trip in ticks (1 tick/side + "
+         "fees, config/contracts.yaml: ES/NQ $3.78, MES/MNQ $1.22; "
+         "https://help.topstep.com/en/articles/8284213, verified 2026-12-05): "
+         + ", ".join(f"{m} {mk[m]['cost_rt_ticks']:g}" for m in mk) + ".", "",
+         "Net E is after costs, so the strategy side of a cell is identical for the mini and the ten micros; "
+         "a net difference comes only from the zero-edge null, whose net per trade is minus the round trip. "
+         "Gross = net E + round trip: what the signal itself must earn.", ""]
+    for mini, g in t.groupby("market", sort=False):
+        micro = MINIS[mini]
+        d = g["diff"].dropna()
+        saving = mk[micro]["cost_rt_ticks"] - mk[mini]["cost_rt_ticks"]
+        L.append(f"- {mini} against 10 {micro}: round trip {saving:.1f} ticks ({saving * TICK_POINTS:.3f} index "
+                 f"points) lower. Net E needed differs in {int((d.abs() > 1e-9).sum())} of {len(d)} comparable "
+                 f"cells" + (f" (from {d.min():+.2f} to {d.max():+.2f} ticks)" if len(d) else "")
+                 + f"; where it does not, the gross edge needed is {saving:.1f} ticks lower with the mini.")
+    L += ["", "Sizing: a mini moves in 10-micro steps, so sizing is coarser under the $2,000 trailing drawdown "
+          "(1 ES ~ 10 MES, 1 NQ ~ 10 MNQ). This map holds the size at one mini; it does not value the "
+          "finer steps of micros.", "",
+          "| mini | shape | N/day | scale (ticks) | 10 micros: net E (ticks) | mini: net E (ticks) | "
+          "mini: net E (index points) | mini - micros, net (ticks) | mini - micros, gross (ticks) |",
+          "|" + "---|" * 9]
+    for r in t.itertuples():
+        L.append(f"| {r.market} | {r.shape} | {r.n_per_day} | {r.scale:g} | {r.micro_net_ticks} | {r.net_ticks} | "
+                 f"{r.net_points} | {r.diff_net_ticks} | {r.diff_gross_ticks} |")
+    return L
+
+
 def write_report(path: Path, run_id: str, be: pd.DataFrame, meta: dict, headline: dict,
                  null: pd.DataFrame | None = None) -> None:
     E_FLOOR[0] = float(meta["e_min"])
+    trips = ", ".join(f"{m} {v['cost_rt_ticks']:g}" for m, v in meta["markets"].items())
+    minis = " (ES / NQ: 1 mini = the same exposure)" if set(meta["markets"]) & set(MINIS) else ""
     L = [f"# Break-even edge map (synthetic), run {run_id}", "",
          "SYNTHETIC trade streams, not market data and not a trial. Method and parameters: "
          "research/breakeven_map.py docstring; data: results/breakeven/" + run_id + "/.", "",
-         f"Settings: {meta['contracts']} micros, DLL off, {meta['paths']} bootstrap paths per stream "
+         f"Settings: {meta['contracts']} micros{minis}, DLL off, {meta['paths']} bootstrap paths per stream "
          f"(block {meta['block']}, Combine timeout {meta['timeout']}, XFA horizon {meta['horizon']} "
          f"sessions), stream {meta['stream']} sessions, null {meta['null_seeds']} seeds (p{meta['null_pct']}), "
          f"API fee ${meta['api_fee']:.2f} per 30 days. Rules verified {meta['rules_verified']}.", "",
-         "E = net expectancy per trade in ticks, AFTER costs (1 tick/side + fees: MES 3, MNQ 4.4 ticks "
-         "round trip). Every session trades N times. 'beats null' = the G5 definition: expected "
+         f"E = net expectancy per trade in ticks, AFTER costs (1 tick/side + fees; round trip in ticks: "
+         f"{trips}). Every session trades N times. 'beats null' = the G5 definition: expected "
          "net/attempt > 0, > null p95 and pass % > null p95.", "",
          "## Headline", ""]
     for m, h in headline.items():
         L.append(f"- {m}: {h}")
+    L += mini_section(be, meta)
     L += ["", "## Minimum net E per trade (ticks), base rules", "",
           "Columns: >0 = expected net per attempt > 0; null = also beats the null p95 (G5); "
           "+API = with the $14.50/month API fee; Sharpe = annualised daily Sharpe at that E.", ""]
@@ -400,6 +477,7 @@ def write_report(path: Path, run_id: str, be: pd.DataFrame, meta: dict, headline
     L += ["", "## Findings", "",
           "- There is no single break-even number. The minimum E depends strongly on trades per day and "
           "on the per-trade spread; the headline gives the range per trade frequency.",
+          "- The bullets below were written from the micro cells (run 20261204-180319_breakeven).",
           "- 1 trade a day at 10 micros is often too little P&L per day, for two reasons (E = 8 ticks "
           "figures from grid.csv): (a) the XFA payout rule: a winning day needs net >= $150. MES "
           "fat_tail scale 6 passes 100% of Combines but 0% of XFAs pay; MNQ symmetric and fat_tail "
@@ -487,6 +565,8 @@ def main(argv=None) -> int:
     ap.add_argument("--report", default=str(REPORT))
     ap.add_argument("--report-only", help="rebuild the report from results/breakeven/<run_id>")
     a = ap.parse_args(argv)
+    if set(a.markets) & set(MINIS) and a.contracts != 10:
+        raise SystemExit("ES / NQ are one mini = ten micro-equivalents: they need --contracts 10")
     if a.report_only:
         for m, h in rebuild_report(Path(a.report_only), Path(a.report)).items():
             print(f"{m}: {h}")
@@ -506,7 +586,8 @@ def main(argv=None) -> int:
                     for v in VARIANTS:
                         ci += 1
                         cell = Cell(m, sh, n, float(sc), v)
-                        seed = [a.seed, list(MARKETS).index(m), SHAPES.index(sh), n, int(sc)]
+                        seed = [a.seed, list(MARKETS).index(MINIS.get(m, m)), SHAPES.index(sh), n,
+                                int(sc)]                     # a mini draws as its micro
                         r = evaluate_cell(cell, rules, a, seed)   # same draws for every variant
                         base = dataclasses.asdict(cell)
                         grid_rows += [{**base, **row} for row in r["rows"]]
@@ -528,7 +609,8 @@ def main(argv=None) -> int:
             "contracts": a.contracts, "paths": a.paths, "block": a.block, "timeout": a.timeout,
             "horizon": a.horizon, "stream": a.stream, "null_seeds": a.null_seeds,
             "null_pct": a.null_pct, "api_fee": a.api_fee, "e_min": a.e_min, "e_max": a.e_max,
-            "e_step": a.e_step, "tol": a.tol, "seed": a.seed, "markets": MARKETS,
+            "e_step": a.e_step, "tol": a.tol, "seed": a.seed,
+            "markets": {m: MARKETS[m] for m in a.markets},
             "rules_verified": rules.verified, "runtime_s": round(time.time() - t0, 1),
             "headline": headline, "code_commit": commit, "code_dirty": dirty}
     (out / "meta.json").write_text(json.dumps(meta, indent=2, default=str), encoding="utf-8")
