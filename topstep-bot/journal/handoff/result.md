@@ -245,3 +245,69 @@ Stage 1 as a second, counted run.
 combo_engine.run for the v2 market subsets and output folder; proc_null synthetic specs for ZN; check that nothing
 rebuilds costs from the exit reason alone (Task 1 note); run time of T2L/T5L on full data is not measured.
 
+## Task 5: design looks D2 and D3, R1-R3 only (done 2026-12-05) - STOP
+
+Sealed partitions not opened, R4-R6 not run. Reports: journal/results/design_look_D2.md, design_look_D3.md.
+
+### Cost check first (Task 1 note)
+The combo path never rebuilds costs from the exit reason: c1 / c2 are written by components/exits.costs from the
+entry type and the slipped flag, and the universe, procedures and nulls use those columns. research/validation.py
+(matched null of the validation exam) still assumes market entries; it was not used here and needs a check before
+any limit strategy goes to an exam.
+
+### Runs
+- Engine, menu v2: run 20261205-191659_combos_v2, 2,548 new combos (ES 392, NQ 392, ZN 1,764), 1,710,506 design
+  trades, 108 s (time sample first, so no 2-hour report was needed). 2,548 ledger rows (menu_version v2).
+- Parity, results/combos/v2/design/parity.json: 20 combos per market, all equal to the stored trades; all non-E3
+  ones identical in research/backtester.py (ES, NQ: all T2L / T5L; ZN: 10 of 20 are T2L / T5L).
+- D2: run 20261205-192022_design_D2. D3: run 20261205-192441_design_D3. 500 + 500 null draws each, resumable.
+  4 ledger rows (looks D2, D3). Workbook refreshed.
+
+### Results
+| | D2 ES/NQ, 3,528 combos, POST-LOOK | D3 ZN, 1,764 combos, clean |
+|---|---|---|
+| eligible combos R1 / R2 / R3 (P1 and P1b) | 0 / 0 / 0 | 0 / 0 / 0 |
+| OOS trades, net at 1 and 2 ticks | 0, $0, $0 | 0, $0, $0 |
+| deflated Sharpe | n/a (no stream) | n/a (no stream) |
+| PE v2 Spearman vs null (ii) q90 | 0.095 vs 0.100: FAIL | 0.200 vs 0.094: PASS |
+| null (ii) false pass P1 / P1b | 0.4% / 1.8% | 0.0% / 0.0% |
+| null (i) false pass P1 / P1b | 1.4% / 4.6% | 0.0% / 0.6% |
+| effective N, clustering / eigen | 333 / 812 | 194 / 489 |
+| PBO | 0.092 | 0.065 |
+| Hansen SPA p | 0.9965 | 1.0000 |
+| CHECKPOINT C1 | FAIL, FAIL | PASS, PASS |
+| practical gate (a round with a selection) | no | no |
+| C1 and gate | FAIL | FAIL |
+
+No T5 / T5L cell was selected, so there is no worst-day figure for a selection.
+
+Limit entries (design, all combos, ticks per trade, market entry -> limit entry):
+
+| | gross | net at 1 tick |
+|---|---|---|
+| ES T2 -> T2L | -0.619 -> -0.876 | -3.433 -> -2.679 |
+| ES T5 -> T5L | +0.183 -> -0.921 | -2.646 -> -2.726 |
+| NQ T2 -> T2L | -0.442 -> -1.158 | -4.704 -> -4.423 |
+| NQ T5 -> T5L | +0.118 -> -2.062 | -4.180 -> -5.339 |
+| ZN T2 -> T2L | -0.464 -> -0.922 | -2.512 -> -1.954 |
+| ZN T5 -> T5L | -0.419 -> -1.178 | -2.481 -> -2.206 |
+
+Limit entries save about 1 tick of cost per trade and lose gross on all six pairs (the pairs also take different
+trades). Net stays negative everywhere; T5L is worse than T5 net on ES and NQ. Likely cause, not tested: a fill
+that needs a trade-through selects the moves that keep going.
+
+D3's PE v2 pass is carried by persistently bad cells: without T2L / T5L the Spearman is 0.044 (no verdict, null
+not recomputed), and the top training quintile is negative the next year. It is not evidence of a tradable edge.
+
+### Changed files
+research/combo_engine.py (new_combos, look universes D1-D3, parity sample with limit triggers, market moves
+written by the CLI), research/design_run.py (--look D2 | D3, practical gate, rule / trigger / worst-day tables,
+refuses a look already in the ledger), research/procedure.py (cost bar looked up once per market),
+config/combos_v2.yaml (stored_in_v1), tests/test_looks.py (new).
+
+### Checks and limits
+- Tests: 595 passed (full suite, before the runs; no code changed afterwards).
+- Synthetic ZN specs for research/proc_null (listed as still to build after Task 4) were not built: no step of
+  this task uses synthetic ZN data, so PE v2 has no ZN-specific noise sanity run.
+- The PE v2 splits in both reports were computed after the runs with a one-off script that is not in the repo.
+- As recorded before: no ZN S8 combo can be eligible in R1.
