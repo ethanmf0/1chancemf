@@ -377,6 +377,22 @@ class BuyTwice(Strategy):
             return Signal("buy", 1, 4000)
 
 
+class RestsALimit(Strategy):
+    name, version = "restsalimit", "1.0.0"
+
+    def on_bar(self, ctx):
+        if ctx.n - 1 == 2:
+            return Signal("buy", 1, 40, None, "limit", 19990.0)
+
+
+def test_a_limit_signal_is_refused_not_sent_as_a_market_order(tmp_path):
+    broker, bot, _ = run_all(falling(1, n=10), RestsALimit(), out_dir=tmp_path)
+    assert broker.fills() == []
+    rej = rows_of(tmp_path)
+    rej = rej[rej.kind == "rejection"]
+    assert list(rej.rule) == ["BAD_SIGNAL"] and "limit" in rej.reason.iloc[0]
+
+
 def falling(step_pts, n=70, start=20000.0):
     return bars_from_prices([start] * 3 + [start - step_pts * i for i in range(1, n)])
 

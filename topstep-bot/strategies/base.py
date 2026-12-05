@@ -15,13 +15,27 @@ class Signal:
 
     buy / sell : open a position. stop_ticks is required.
     flat       : close the open position (ignored when flat).
-    Entry signals while a position is open are ignored.
+    cancel     : remove a resting limit entry order (ignored when none).
+    Entry signals while a position is open are ignored. A new entry signal
+    replaces any resting entry order.
     stop_ticks / target_ticks are distances from the actual fill price.
+
+    order_type "market" (default) fills at the next bar's open. "limit" rests
+    at limit_price (on the tick grid) from the next bar until it fills, is
+    replaced or cancelled, or expires:
+      expiry_bars : may fill only in the next N bars.
+      expiry_ct   : Chicago minute of day; no fill in a bar starting at or
+                    after that time (minutes >= 1020 mean the evening that
+                    opens the session). Either or both may be given.
     """
-    side: Literal["buy", "sell", "flat"]
+    side: Literal["buy", "sell", "flat", "cancel"]
     contracts: int = 1
     stop_ticks: Optional[int] = None
     target_ticks: Optional[int] = None
+    order_type: Literal["market", "limit"] = "market"
+    limit_price: Optional[float] = None
+    expiry_bars: Optional[int] = None
+    expiry_ct: Optional[int] = None
 
 
 class BarContext:

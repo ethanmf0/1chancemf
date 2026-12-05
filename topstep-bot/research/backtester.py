@@ -7,6 +7,11 @@ Rules (each has a test in tests/test_backtester.py):
     Target (limit) fills have no slippage but need price to trade THROUGH the
     target by 1 tick; they fill at the target price.
   * Fees per contract per side from config/contracts.yaml.
+  * Limit entries (Signal order_type "limit") fill only when a later bar
+    trades THROUGH the limit by 1 tick, at the limit price exactly, with no
+    entry slippage. On the fill bar only the stop is checked (a target cannot
+    fill there). A resting order is cancelled at expiry, at the cutoff, at a
+    data gap > max_fill_gap_minutes and at the session end.
   * Stop and target in the same bar: the stop counts first.
   * Stop gapped through: fills at the bar open (worse than the stop), plus
     slippage.
@@ -270,6 +275,24 @@ def market_exit(op: float, side: int, slip: float) -> float:
     return op - side * slip
 
 
+def limit_fill(side: int, limit: float, hi: float, lo: float,
+               tick: float) -> bool:
+    """A resting limit entry fills in this bar only if price trades through
+    it by one tick (a touch is not enough). The fill is the limit price."""
+    if side > 0:
+        return lo <= limit - tick + tick * 1e-6
+    return hi >= limit + tick - tick * 1e-6
+
+
+def expiry_epoch_min(session_date, ct_minute: int) -> int:
+    """UTC epoch minute of a Chicago minute of day within a session: minutes
+    from 17:00 on belong to the evening before session_date."""
+    d = pd.Timestamp(session_date)
+    if ct_minute >= 17 * 60:
+        d -= pd.Timedelta(days=1)
+    return _local_minute_to_epoch(d, int(ct_minute))
+
+
 def bracket_prices(fill: float, side: int, stop_ticks: int,
                    target_ticks: int | None, tick: float):
     """(stop, target, target_trigger) measured from the FILL price. A target
@@ -444,35 +467,49 @@ def run_prepared(prep: Prepared, strategy: Strategy, spec: ContractSpec,
                 if pending is not None:
                     cancelled += 1
                     pending = None
-            # 2. execute the order sent at the previous bar's close
+            # 2. execute the order sent at an earlier bar's close
+            limit_bar = False
             if pending is not None:
                 if pending[0] == _ENTRY:
-                    if entry_allowed(t, tm[k - 1], cutoff, max_gap):
-                        _, side, qty, st, tg, sigm = pending
+                    _, side, qty, st, tg, sigm, lim, last_k, until = pending
+                    px = None
+                    if (not entry_allowed(t, tm[k - 1], cutoff, max_gap)
+                            or k > last_k or t >= until):
+                        cancelled += 1
+                        pending = None
+                    elif lim is None:
                         px = entry_fill(op, side, slip)
+                    elif limit_fill(side, lim, h[k], lw[k], tick):
+                        px, limit_bar = lim, True
+                    if px is not None:
                         p = _Pos()
                         p.side, p.qty, p.entry = side, qty, px
                         p.stop, p.target, p.tgt_trig = bracket_prices(
                             px, side, st, tg, tick)
                         p.stop_ticks = st
                         p.entry_min, p.entry_j, p.sig_min = t, a + k, sigm
-                        p.slip_cost = slip_usd * qty
+                        p.slip_cost = 0.0 if limit_bar else slip_usd * qty
                         pos = p
                         day_real -= fee * qty
                         ctx.pos_side, ctx.pos_contracts = side, qty
                         ctx.pos_entry = px
-                    else:
-                        cancelled += 1
+                        pending = None
                 else:  # flat signal
                     if pos is not None:
                         close_pos(market_exit(op, pos.side, slip), "signal", k, True)
-                pending = None
+                    pending = None
             # 3. stop / target inside this bar (stop first)
             if pos is not None:
                 hi, lo = h[k], lw[k]
                 side = pos.side
-                px_x, why_x, worst = bar_exit(side, pos.stop, pos.target,
-                                              pos.tgt_trig, op, hi, lo, slip)
+                if limit_bar:
+                    # The open came before the fill: no gap fill at the open,
+                    # and no target (the bar's high/low order is unknown).
+                    px_x, why_x, worst = bar_exit(side, pos.stop, None, None,
+                                                  pos.entry, hi, lo, slip)
+                else:
+                    px_x, why_x, worst = bar_exit(side, pos.stop, pos.target,
+                                                  pos.tgt_trig, op, hi, lo, slip)
                 cand = day_real + (worst - pos.entry) * side * pos.qty * pv
                 if cand < day_min:
                     day_min = cand
@@ -490,6 +527,12 @@ def run_prepared(prep: Prepared, strategy: Strategy, spec: ContractSpec,
                         pending = (_EXIT,)
                     else:
                         ignored += 1
+                elif sd_ == "cancel":
+                    if pending is not None and pending[0] == _ENTRY:
+                        cancelled += 1
+                        pending = None
+                    else:
+                        ignored += 1
                 elif sd_ == "buy" or sd_ == "sell":
                     if (sig.stop_ticks is None or sig.stop_ticks <= 0
                             or int(sig.stop_ticks) != sig.stop_ticks):
@@ -502,13 +545,15 @@ def run_prepared(prep: Prepared, strategy: Strategy, spec: ContractSpec,
                             and (sig.target_ticks <= 0
                                  or int(sig.target_ticks) != sig.target_ticks)):
                         raise ValueError(f"bad target_ticks {sig.target_ticks!r}")
+                    lim, last_k, until = _entry_terms(sig, k, sdate, tick)
                     if pos is not None:
                         ignored += 1
-                    else:
+                    else:   # replaces any resting entry order
                         pending = (_ENTRY, 1 if sd_ == "buy" else -1,
                                    int(sig.contracts), int(sig.stop_ticks),
                                    None if sig.target_ticks is None
-                                   else int(sig.target_ticks), t)
+                                   else int(sig.target_ticks), t,
+                                   lim, last_k, until)
                 else:
                     raise ValueError(f"unknown signal side {sd_!r}")
         # end of session: nothing may be carried (roll safety)
@@ -521,6 +566,29 @@ def run_prepared(prep: Prepared, strategy: Strategy, spec: ContractSpec,
 
     return _build_result(trades, daily, prep, spec, cfg, strategy,
                          {"ignored_signals": ignored, "cancelled_orders": cancelled})
+
+
+def _entry_terms(sig: Signal, k: int, sdate, tick: float):
+    """(limit price or None, last local bar that may fill, epoch minute at
+    which the order has expired) for an entry signal sent at local bar k."""
+    if sig.order_type == "market":
+        if (sig.limit_price is not None or sig.expiry_bars is not None
+                or sig.expiry_ct is not None):
+            raise ValueError("limit_price / expiry need order_type 'limit'")
+        return None, k + 1, np.inf
+    if sig.order_type != "limit":
+        raise ValueError(f"unknown order_type {sig.order_type!r}")
+    lp = sig.limit_price
+    if lp is None or not np.isfinite(lp) or abs(lp / tick - round(lp / tick)) > 1e-6:
+        raise ValueError(f"limit_price must be on the tick grid, got {lp!r}")
+    n = sig.expiry_bars
+    if n is not None and (n < 1 or int(n) != n):
+        raise ValueError(f"bad expiry_bars {n!r}")
+    m = sig.expiry_ct
+    if m is not None and (not 0 <= m < 1440 or int(m) != m):
+        raise ValueError(f"bad expiry_ct {m!r}")
+    return (float(lp), np.inf if n is None else k + int(n),
+            np.inf if m is None else expiry_epoch_min(sdate, m))
 
 
 def _build_result(trades, daily, prep, spec, cfg, strategy, counters) -> Result:

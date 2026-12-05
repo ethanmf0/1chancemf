@@ -9,7 +9,13 @@ cutoff_exit, market_exit) and its bar order:
   4. decisions at this bar's close (flat signals for the next bar)
 The trade is the same as the backtester's for a Strategy that sends the entry
 at the signal bar with stop_ticks / target_ticks and the flat signals at the
-same bars (tests/test_combo_engine.py checks this). E3 moves its stop every
+same bars (tests/test_combo_engine.py checks this).
+
+Limit entries (simulate(..., limit=price, until=bar)): the order sent at bar k
+rests from k + 1 and fills by backtester.limit_fill, up to bar `until`; no
+entry slippage; on the fill bar only the stop is checked. A trigger that
+re-prices its order every bar passes the last order's signal bar as k and
+until = k + 1. E3 moves its stop every
 bar, which the backtester's Signal cannot express; it uses the same bar rule.
 
 Every exit also ends at the E1 time exit (the Stage 1 horizon for the setup x
@@ -31,7 +37,9 @@ Readings (config/combos_v1.yaml):
       multiple) minus 1 tick, at least 1 tick away, used only if within
       1.0 x ADR20 ticks of the fill; otherwise no target.
   E6  at the close of the first bar with (bar close time - entry) >= M minutes,
-      flat if the best excursion so far (high for longs) < 0.5 x ATR5.
+      flat if the best excursion so far (high for longs) < 0.5 x ATR5. For a
+      limit entry the fill bar counts only its close, not its high (low for
+      shorts), which may have traded before the fill.
 """
 from __future__ import annotations
 
@@ -75,7 +83,7 @@ BY_VARIANT = {e.variant: e for e in EXITS}
 @dataclass
 class Trade:
     sig: int            # local index of the signal bar
-    entry: int          # entry bar (sig + 1)
+    entry: int          # entry bar (sig + 1; later for a resting limit)
     exit_bar: int       # bar the backtester records as the exit bar
     exec_bar: int       # bar in which the exit happens (a new signal may come at or after it)
     side: int
@@ -86,6 +94,7 @@ class Trade:
     stop_ticks: int
     target_ticks: int | None
     flat_sig: int       # local index of the bar that sent the flat signal (-1: none)
+    limit: bool = False # limit entry: no entry slippage
 
 
 def _first(mask: np.ndarray) -> int:
@@ -116,16 +125,39 @@ def nearest_level_target(s: Session, fill: float, side: int, round_step: float) 
     return t
 
 
+def limit_entry_bar(s: Session, k: int, side: int, limit: float, until: int | None = None,
+                    max_gap: int = 15) -> int | None:
+    """The bar in which a limit order sent at bar k fills, or None: never
+    traded through by `until` (inclusive), or cancelled first by the cutoff or
+    a data gap."""
+    last = s.n - 1 if until is None else min(until, s.n - 1)
+    for j in range(k + 1, last + 1):
+        if not bt.entry_allowed(int(s.ts[j]), int(s.ts[j - 1]), s.cutoff, max_gap):
+            return None
+        if bt.limit_fill(side, limit, float(s.h[j]), float(s.l[j]), TICK):
+            return j
+    return None
+
+
 def simulate(s: Session, k: int, side: int, rule: ExitRule, horizon: int | None, disaster: int,
-             round_step: float, slip_ticks: int = 1, max_gap: int = 15) -> Trade | None:
+             round_step: float, slip_ticks: int = 1, max_gap: int = 15,
+             limit: float | None = None, until: int | None = None) -> Trade | None:
     """The trade a signal at bar k makes, or None (no entry: no next bar,
-    entry blocked by the cutoff or a data gap, or ATR5 unknown)."""
-    e = k + 1
+    entry blocked by the cutoff or a data gap, limit never filled, or ATR5
+    unknown)."""
     n = s.n
-    if e >= n or not bt.entry_allowed(int(s.ts[e]), int(s.ts[k]), s.cutoff, max_gap):
-        return None
     slip = slip_ticks * TICK
-    fill = bt.entry_fill(float(s.o[e]), side, slip)
+    is_limit = limit is not None
+    if is_limit:
+        e = limit_entry_bar(s, k, side, limit, until, max_gap)
+        if e is None:
+            return None
+        fill = float(limit)
+    else:
+        e = k + 1
+        if e >= n or not bt.entry_allowed(int(s.ts[e]), int(s.ts[k]), s.cutoff, max_gap):
+            return None
+        fill = bt.entry_fill(float(s.o[e]), side, slip)
     atr5 = s.atr5[k]
     if rule.kind in ("E2", "E3", "E6") and not (np.isfinite(atr5) and atr5 > 0):
         return None
@@ -141,6 +173,8 @@ def simulate(s: Session, k: int, side: int, rule: ExitRule, horizon: int | None,
     jc = e + _first(ts[e:] >= s.cutoff) if _first(ts[e:] >= s.cutoff) >= 0 else n   # cutoff bar
     sl = slice(e, jc)
     H, L, O, C = s.h[sl], s.l[sl], s.o[sl], s.c[sl]
+    if is_limit:                    # the fill bar's open came before the fill
+        O = np.r_[fill, O[1:]]
 
     # stop per bar
     if rule.kind == "E3":
@@ -165,6 +199,8 @@ def simulate(s: Session, k: int, side: int, rule: ExitRule, horizon: int | None,
     else:
         hit_s = H >= stop
         hit_t = (L <= trig) if trig is not None else np.zeros(len(H), bool)
+    if is_limit:
+        hit_t[:1] = False           # no target on the fill bar
     j3 = _first(hit_s | hit_t)
 
     # flat signals (step 4 -> fill at the next bar's open)
@@ -181,7 +217,10 @@ def simulate(s: Session, k: int, side: int, rule: ExitRule, horizon: int | None,
     if rule.kind == "E6":
         f = _first(ts[sl] + 1 - ts[e] >= rule.minutes)
         if f >= 0:
-            exc = (H[:f + 1].max() - fill) if side > 0 else (fill - L[:f + 1].min())
+            fav = (H if side > 0 else L)[:f + 1]
+            if is_limit:
+                fav = np.r_[max(fill, C[0]) if side > 0 else min(fill, C[0]), fav[1:]]
+            exc = (fav.max() - fill) if side > 0 else (fill - fav.min())
             if exc < 0.5 * atr5 * TICK:
                 flats.append(f)
     f_sig = min(flats) if flats else -1
@@ -199,23 +238,25 @@ def simulate(s: Session, k: int, side: int, rule: ExitRule, horizon: int | None,
         bar = e + j
         if step == 2:
             px = bt.market_exit(float(s.o[bar]), side, slip)
-            return Trade(k, e, bar, bar, side, fill, px, "signal", True, stop_t, tgt_t, e + f_sig)
-        px, why, _ = bt.bar_exit(side, float(stop[j]), tg_px, trig, float(O[j]), float(H[j]), float(L[j]), slip)
-        return Trade(k, e, bar, bar, side, fill, px, why, why != "target", stop_t, tgt_t, -1)
+            return Trade(k, e, bar, bar, side, fill, px, "signal", True, stop_t, tgt_t, e + f_sig, is_limit)
+        no_tgt = is_limit and j == 0
+        px, why, _ = bt.bar_exit(side, float(stop[j]), None if no_tgt else tg_px, None if no_tgt else trig,
+                                 float(O[j]), float(H[j]), float(L[j]), slip)
+        return Trade(k, e, bar, bar, side, fill, px, why, why != "target", stop_t, tgt_t, -1, is_limit)
     if jc < n:                                             # forced flat (step 1 of the cutoff bar)
         px, why, prev = bt.cutoff_exit(int(ts[jc]), s.cutoff, float(s.o[jc]), float(s.c[jc - 1]),
                                        side, slip, max_gap)
-        return Trade(k, e, jc - 1 if prev else jc, jc, side, fill, px, why, True, stop_t, tgt_t, -1)
+        return Trade(k, e, jc - 1 if prev else jc, jc, side, fill, px, why, True, stop_t, tgt_t, -1, is_limit)
     px = bt.market_exit(float(s.c[n - 1]), side, slip)    # data ended before the cutoff
-    return Trade(k, e, n - 1, n, side, fill, px, "cutoff_lastclose", True, stop_t, tgt_t, -1)
+    return Trade(k, e, n - 1, n, side, fill, px, "cutoff_lastclose", True, stop_t, tgt_t, -1, is_limit)
 
 
 def costs(t: Trade, tick_value: float, fee_per_side: float, slip_ticks=(1, 2)) -> tuple:
     """(gross, c1, c2, net1) in $ at 1 micro. The trade was played at
-    slip_ticks[0]; c = fees + slippage on the entry and on a slipped exit.
+    slip_ticks[0]; c = fees + slippage on a market entry and on a slipped exit.
     The 2-tick cost re-costs the same trade (stop and target prices are not
     moved), as the procedures' 2-tick stress does."""
-    legs = 1 + int(t.slipped)
+    legs = int(not t.limit) + int(t.slipped)
     pv = tick_value / TICK
     net1 = (t.exit_px - t.fill) * t.side * pv - 2 * fee_per_side
     c1 = 2 * fee_per_side + legs * slip_ticks[0] * tick_value

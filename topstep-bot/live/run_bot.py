@@ -283,6 +283,11 @@ class Bot:
                 return
             req = rm.OrderRequest("exit", -pos[0], pos[1], reason="signal",
                                   strategy_id=self.strategy_id, bar_ts_min=bar.ts_min)
+        elif sig.side in ("buy", "sell") and sig.order_type != "market":
+            # never send a resting-limit signal as a market order
+            self.decisions.log("rejection", bar.ts_min, bar.session_date, rule="BAD_SIGNAL",
+                               reason=f"unsupported order_type {sig.order_type!r}", **d)
+            return
         elif sig.side in ("buy", "sell"):
             req = rm.OrderRequest("entry", 1 if sig.side == "buy" else -1,
                                   int(sig.contracts), sig.stop_ticks,

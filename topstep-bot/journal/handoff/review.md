@@ -54,3 +54,17 @@ Limit entries for fade triggers came from looking at D1 (ES T5). Menu v2 on ES/N
 
 ## Not in scope
 Tick or order-book data, scalping, 2019+ data, other prop firms, live trading.
+
+---
+
+# Plan review (Build chat for the owner, 2026-12-05): APPROVED, start with Task 1
+
+The plan is journal/handoff/plan.md (read it; a fresh session has no memory of writing it).
+Answers:
+1. Target on the limit-fill bar: CANNOT fill there; only the stop is checked on the fill bar (stop-first). Stricter is right.
+2. Pending limit and a data gap > 15 minutes: cancel the order.
+3. Tradable tick: yes. Every tick-denominated rule uses the tradable contract's tick (M6E 0.0001, ZN 1/64, MGC 0.10, MCL 0.01); 6E levels and limit prices rounded to it.
+4. T2L/T5L readings: approved (used up only by a filled trade; a cancelled order can re-arm; orders rest only while flat; T5L prices rounded away from VWAP).
+5. D3: one universe across all new markets.
+6. Data: yes, quote parent, v.0 and v.1, and propose v.0 + v.1 if cheaper. Still NO purchase until the owner approves the exact list and total.
+Model: Sonnet builds from this approved plan (owner's usage limit). Opus only if a task needs a new design decision; then stop and ask.
