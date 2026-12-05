@@ -9,6 +9,13 @@
 Then: live decay alarm, more markets (micro gold/crude, RTY, YM), live warm-up, real TopstepX client.
 
 
+## Status after the limit round (2026-12-05)
+- D2 (ES/NQ menu v2 incl. limit entries T2L/T5L, post-look) and D3 (ZN, clean): P1 and P1b stand aside in every round; Hansen SPA p 0.9965 / 1.000. Limit entries save about 1 tick of cost but lose more gross (fills that need a trade-through pick the moves that keep going): net negative on all six market x trigger pairs.
+- 6E bought and processed, PARKED (prior-settlement prints in the front month). ZN clean, no edge found.
+- Sealed partitions never opened. Databento credit about $12 left (owner to confirm).
+- Open before any limit strategy reaches an exam: research/validation.py's matched null assumes market entries.
+- Owner decision pending on the direction of the project.
+
 ## Multi-account skeleton (agreed 2026-12-02)
 
 Build after Steps 1-8 are verified; the user wants the infrastructure in
