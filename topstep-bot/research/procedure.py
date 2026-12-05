@@ -406,7 +406,8 @@ def run_rounds(U: Universe, view: View, cfg: dict, rounds=("R1", "R2", "R3"),
         base = st["r1"] & st["r3"] & st["r5"]
         for p in procedures:
             pc = cfg["procedures"][p]
-            thr = np.array([min_gross_ticks(p, m, cfg) for m in markets])
+            bar = {m: min_gross_ticks(p, m, cfg) for m in np.unique(markets)}   # once per market
+            thr = np.array([bar[m] for m in markets])
             cand = base & (st["gross_ticks"] >= thr) & (st["t"] >= pc["min_t"])
             elig = cand.copy()
             for c in np.flatnonzero(cand):                      # rule 6 on trades

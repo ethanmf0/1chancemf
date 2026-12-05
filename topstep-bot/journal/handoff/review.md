@@ -95,3 +95,13 @@ Decision: (b). 6E is PARKED; Task 4 and design look D3 run on ZN only. Reason: t
 Also, before Task 4 (counts only, design period 2010-06-07..2015-12-31, front month as used by the engine): run the same check on ES and NQ: close-to-close moves over 0.5% and 1% between consecutive bars of the same contract, and bars whose high or low is more than 0.5% beyond both neighbouring closes, plus the share of those within 0.05% of the previous session's 13:59 CT close. If ES or NQ show the same prior-settlement pattern in more than a handful of bars, STOP and report (D1 and Stage 1 used that data). If clean, say so and continue.
 
 Then Task 4 on ZN only (constants, Stage 1 on ZN with the S8 control, T2L/T5L), then Task 5: D2 (ES/NQ v2, POST-LOOK) and D3 (ZN, clean). D3 is a one-market universe.
+
+---
+
+# Task 4 review (Build chat for the owner, 2026-12-05): APPROVED, go to Task 5
+
+- ES/NQ bad-print check: clean (0 prior-settlement spikes). D1 and Stage 1 stand.
+- ZN S8 late start: (a) keep the literal rule. ZN Stage 1 has been seen, so changing sigma's start now would be a post-look change for no gain (S8 cleared no cost bar). Record the consequence (no ZN S8 combo eligible in R1).
+- Readings in config/combos_v2.yaml: approved as fixed. Note: T5L filling at the band when the close is already beyond it is conservative (a real limit below the market would fill at a better price), so keep it.
+- "32 tests per market" for Stage 1: correct, my brief's "64" was the ES+NQ total.
+- Task 5 as planned: D2 (ES/NQ v2 = 2,744 v1 + 784 new, POST-LOOK) and D3 (ZN, 1,764, clean), separate. Do the Task 1 cost check first (nothing rebuilds costs from the exit reason alone). Long runs crash-safe and resumable; measure T2L/T5L run time on a small sample first and report the estimate before the full run if it exceeds 2 hours. CHECKPOINT C1 per look (PE v2 AND null (ii) <= 5% AND at least one round with a selection). STOP after both looks; sealed partitions not opened.

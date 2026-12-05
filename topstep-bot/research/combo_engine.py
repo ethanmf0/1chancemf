@@ -22,6 +22,7 @@ Per market:
      (exit, E1 horizon) and cached.
 
     python -m research.combo_engine              # full universe, both partitions
+    python -m research.combo_engine --config config/combos_v2.yaml   # menu v2: only the new combos
 """
 from __future__ import annotations
 
@@ -77,6 +78,15 @@ def combos(cfg: dict) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def new_combos(cfg: dict) -> pd.DataFrame:
+    """The combos a run of this menu has to backtest and count: all of them,
+    except that a market of `stored_in_v1` needs only the `new_triggers` (its
+    other combos are the stored menu v1 ones). Index = combo number."""
+    cdf = combos(cfg)
+    old = cdf["market"].isin(cfg.get("stored_in_v1") or []) & ~cdf["trigger"].isin(cfg.get("new_triggers") or [])
+    return cdf[~old].reset_index(drop=True)
+
+
 def horizon(cfg: dict, market: str, setup: str):
     return (cfg.get("e1_horizon_min", {}).get(market) or {}).get(setup)
 
@@ -124,7 +134,10 @@ def market_trades(sessions: list, market: str, cfg: dict, combo_index: dict, log
     step = float(cfg["round_level_points"][market])
     rules = [X.BY_VARIANT[e] for e in cfg["exits"]]
     rows = []
+    wanted = {c.split("|")[2] for c in combo_index if c.split("|")[0] == market}
     for tcode in cfg["triggers"]:
+        if tcode not in wanted:
+            continue
         trig = T.BY_CODE[tcode]
         is_limit = getattr(trig, "limit", False)
         empty = T.EMPTY_LIMIT if is_limit else T.EMPTY
@@ -195,7 +208,8 @@ def _design_calendar(sessions: list, design_end: pd.Timestamp) -> list:
 
 
 def run(cfg: dict | None = None, *, out_root: Path | None = None, loader=None,
-        ledger: trials.Ledger | None = None, log=print, seal_path: Path | None = None) -> dict:
+        ledger: trials.Ledger | None = None, log=print, seal_path: Path | None = None,
+        config_path: Path | None = None) -> dict:
     """Backtest every combo once, write both partitions, log the combos in the
     trial ledger (design statistics only). Returns design-only information."""
     cfg = cfg or load_cfg()
@@ -209,7 +223,7 @@ def run(cfg: dict | None = None, *, out_root: Path | None = None, loader=None,
     s0 = seal.load_seal(seal_path)
     if design_end >= s0["start"]:
         raise SystemExit("design_end must be before the seal start")
-    cdf = combos(cfg)
+    cdf = new_combos(cfg)
     index = {c: i for i, c in enumerate(cdf["combo_id"])}
     design_parts, calendars, runtime = [], {}, {}
     for m in cfg["markets"]:
@@ -244,7 +258,8 @@ def run(cfg: dict | None = None, *, out_root: Path | None = None, loader=None,
                "design_period": [str(min(min(v) for v in calendars.values()).date()),
                                  str(design_end.date())],
                "design_trades": int(len(design)), "runtime_s": round(time.time() - t0, 1),
-               "runtime_market_s": runtime, "config": str(CONFIG.relative_to(ROOT))}
+               "runtime_market_s": runtime,
+               "config": Path(config_path or CONFIG).resolve().relative_to(ROOT).as_posix()}
     (root / "design_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     if ledger is not None:
         summary["ledger_rows"] = log_trials(ledger, cdf, design, calendars, cfg, run_id)
@@ -329,24 +344,71 @@ def write_market_moves(cfg: dict | None = None, menu: str = "v1", out_root: Path
     return p
 
 
-def load_design_universe(menu: str = "v1", out_root: Path | None = None) -> pr.Universe:
-    """procedure.Universe over the design partition only (both markets), with
-    each trade's side x holding minutes and the market moves (if written)."""
-    root = (out_root or OUT) / menu
+# design looks: the stored (menu, markets) parts that make up each universe.
+# D2 is POST-LOOK (menu v2 came from looking at D1); D3 is a new market.
+LOOKS = {"D1": (("v1", ("es", "nq")),),
+         "D2": (("v1", ("es", "nq")), ("v2", ("es", "nq"))),
+         "D3": (("v2", ("zn",)),)}
+
+
+def _load_part(root: Path, markets) -> tuple:
+    """(combos, trades, calendar, market moves or None) of the given markets in
+    one menu's design partition; trade combo numbers renumbered 0..C-1."""
     ddir = root / "design"
     cdf = pd.read_csv(root / "combos.csv")
+    files = sorted(ddir.glob("trades_*.parquet"))
+    if markets is None:
+        markets = [p.stem.split("_", 1)[1] for p in files]
+    keep = cdf["market"].isin(markets).to_numpy()
+    new = np.full(len(cdf), -1)
+    new[keep] = np.arange(keep.sum())
+    tr = pd.concat([pd.read_parquet(ddir / f"trades_{m}.parquet") for m in sorted(markets)],
+                   ignore_index=True)
+    tr["combo"] = new[tr["combo"].to_numpy()]
+    if (tr["combo"] < 0).any():
+        raise ValueError(f"{root.name}: trades of a market outside {list(markets)}")
     cal = pd.read_parquet(ddir / "sessions.parquet")
-    parts = [pd.read_parquet(p) for p in sorted(ddir.glob("trades_*.parquet"))]
-    tr = pd.concat(parts, ignore_index=True)
+    cal = cal[cal["market"].isin(markets)]
+    mm = None
+    if (ddir / "market_moves.parquet").exists():
+        mm = pd.read_parquet(ddir / "market_moves.parquet")
+        mm = mm[mm["market"].isin(markets)]
+    return cdf[keep].reset_index(drop=True), tr, cal, mm
+
+
+def load_design_universe(menu: str = "v1", out_root: Path | None = None) -> pr.Universe:
+    """procedure.Universe over design partitions only, with each trade's side x
+    holding minutes and the market moves (if written). `menu`: a menu folder
+    (all its markets) or a look of LOOKS (its parts, combos stacked in order)."""
+    parts = LOOKS.get(menu) or ((menu, None),)
+    cdfs, trs, cals, mms, offset = [], [], [], [], 0
+    for folder, markets in parts:
+        cdf, tr, cal, mm = _load_part((out_root or OUT) / folder, markets)
+        tr["combo"] += offset
+        offset += len(cdf)
+        cdfs.append(cdf)
+        trs.append(tr)
+        cals.append(cal)
+        mms.append(mm)
+    cdf = pd.concat(cdfs, ignore_index=True)
+    if not cdf["combo_id"].is_unique:
+        raise ValueError(f"{menu}: a combo is in more than one part")
+    tr = pd.concat(trs, ignore_index=True)
+    cal = pd.concat(cals, ignore_index=True).drop_duplicates()
     seal.check_design_rows(tr)
     seal.check_design_rows(cal)
+    by_part = [c.groupby("market")["session_date"].apply(lambda d: tuple(sorted(d))) for c in cals]
+    for m in cdf["market"].unique():
+        if len({s[m] for s in by_part if m in s.index}) > 1:
+            raise ValueError(f"{menu}: the parts disagree on the {m} session calendar")
     dates = np.array(sorted(set(pd.to_datetime(cal["session_date"]).to_numpy().astype("datetime64[D]"))))
     day = np.searchsorted(dates, pd.to_datetime(tr["session_date"]).to_numpy().astype("datetime64[D]"))
     tv = cdf["market"].map({m: bt.market_tick_value(m) for m in cdf["market"].unique()}).to_numpy()
     moves = minutes = None
-    mp = ddir / "market_moves.parquet"
-    if mp.exists():
-        mm = pd.read_parquet(mp)
+    if all(x is not None for x in mms):
+        mm = pd.concat(mms, ignore_index=True).drop_duplicates()
+        if mm.duplicated(["market", "session_date"]).any():
+            raise ValueError(f"{menu}: the parts disagree on the market moves")
         seal.check_design_rows(mm)
         moves, minutes = {}, {}
         for m, g in mm.groupby("market"):
@@ -357,7 +419,7 @@ def load_design_universe(menu: str = "v1", out_root: Path | None = None) -> pr.U
             moves[m][i[ok]] = g["move"].to_numpy(float)[ok]
             minutes[m][i[ok]] = g["minutes"].to_numpy(float)[ok]
     sh = tr["side"].to_numpy(float) * (tr["exit"].to_numpy(float) - tr["entry"].to_numpy(float))
-    return pr.Universe(dates, cdf[["combo_id", "cell", "exit", "market"]], tv,
+    return pr.Universe(dates, cdf[["combo_id", "cell", "exit", "market", "trigger"]], tv,
                        tr["combo"].to_numpy(), day, tr["entry"].to_numpy(), tr["exit"].to_numpy(),
                        tr["gross"].to_numpy(float), tr["c1"].to_numpy(float), tr["c2"].to_numpy(float),
                        sh=sh, side=tr["side"].to_numpy(float), moves=moves, minutes=minutes)
@@ -402,9 +464,18 @@ def parity_check(n_per_market: int = 8, seed: int = 1, menu: str = "v1", cfg: di
     rng = np.random.default_rng(seed)
     ecfg = bt.default_engine_config()
     out = {"seed": seed, "markets": {}}
-    for m in cfg["markets"]:
+    for m in [m for m in cfg["markets"] if (cdf["market"] == m).any()]:
         pool = cdf.index[cdf["market"] == m].to_numpy()
-        pick = rng.choice(pool, size=n_per_market, replace=False)
+        lim = pool[cdf.loc[pool, "trigger"].isin([t.code for t in T.LIMIT_TRIGGERS]).to_numpy()]
+        rest = np.setdiff1d(pool, lim)
+        if len(lim) and len(rest):          # half the sample from each limit trigger, the rest others
+            per = max(1, n_per_market // 4)
+            pick = np.concatenate([rng.choice(lim[cdf.loc[lim, "trigger"].to_numpy() == t.code], per,
+                                              replace=False) for t in T.LIMIT_TRIGGERS
+                                   if (cdf.loc[lim, "trigger"] == t.code).any()])
+            pick = np.concatenate([pick, rng.choice(rest, n_per_market - len(pick), replace=False)])
+        else:
+            pick = rng.choice(pool, size=n_per_market, replace=False)
         bars, sess = data.load(m, cfg["period"]["start"], cfg["design_end"])
         S = build_market(bars, sess, m, cfg)
         tr = market_trades(S, m, cfg, {cdf.loc[i, "combo_id"]: int(i) for i in pick})
@@ -449,7 +520,9 @@ def main(argv=None) -> int:
     cfg = load_cfg(a.config)
     led = None if a.no_ledger else trials.Ledger.at(ROOT)
     from research import combo_engine as engine    # as `python -m`, this file is __main__; the
-    r = engine.run(cfg, ledger=led, log=lambda s: print(s, flush=True))   # sealed loader checks the module name
+    r = engine.run(cfg, ledger=led, log=lambda s: print(s, flush=True),    # sealed loader checks the module name
+                   config_path=a.config)
+    engine.write_market_moves(cfg, cfg["menu_version"])
     print(json.dumps(r["summary"], indent=2))
     return 0
 
