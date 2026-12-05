@@ -60,17 +60,24 @@ class Config:
     min_closure_minutes: int
     manual_exclusions: tuple  # ((start_utc, end_utc, reason), ...)
     holdout_start: pd.Timestamp
+    expiry_rule: str = "third_friday"
 
     @staticmethod
-    def load(path: Path = CONFIG) -> "Config":
+    def load(path: Path = CONFIG, market: str | None = None) -> "Config":
+        """The ES/NQ settings, with the overrides of `markets.<market>`."""
         c = yaml.safe_load(path.read_text())
         hhmm = lambda s: int(s.replace(":", ""))
+        own = (c.get("markets") or {}).get(market) or {}
+        roll = {**c["roll"], **own.get("roll", {})}
+        halt_last = (c["maintenance_halt"]["last_session"] if own.get("equity_halt", True)
+                     else "1900-01-01")
         return Config(
             halt_start=hhmm(c["maintenance_halt"]["start"]),
             halt_end=hhmm(c["maintenance_halt"]["end"]),
-            halt_last_session=pd.Timestamp(c["maintenance_halt"]["last_session"]),
-            roll_months="".join(c["roll"]["months"]),
-            force_bdays=int(c["roll"]["force_business_days_before_expiry"]),
+            halt_last_session=pd.Timestamp(halt_last),
+            roll_months="".join(roll["months"]),
+            force_bdays=int(roll["force_business_days_before_expiry"]),
+            expiry_rule=roll.get("expiry_rule", "third_friday"),
             min_closure_minutes=int(c["closures"]["min_minutes"]),
             manual_exclusions=tuple(
                 (pd.Timestamp(e["start"]), pd.Timestamp(e["end"]), e["reason"])
@@ -119,7 +126,29 @@ def third_friday(year: int, month: int) -> pd.Timestamp:
     return first + pd.Timedelta(days=(4 - first.weekday()) % 7 + 14)
 
 
-def decode_expiry(symbol: str, root: str, first_seen: pd.Timestamp) -> pd.Timestamp:
+def nominal_expiry(year: int, month: int, rule: str = "third_friday") -> pd.Timestamp:
+    """Last trading day by weekday count (holidays are handled afterwards by the
+    observed last bar, build_contracts).
+      third_friday  equity index
+      ust_note      7th weekday before the last weekday of the contract month
+      fx            2nd weekday before the 3rd Wednesday"""
+    if rule == "third_friday":
+        return third_friday(year, month)
+    if rule == "ust_note":
+        last = pd.Timestamp(year=year, month=month, day=1) + pd.offsets.BMonthEnd(0)
+        return last - pd.offsets.BDay(7)
+    if rule == "fx":
+        return third_wednesday(year, month) - pd.offsets.BDay(2)
+    raise ValueError(f"unknown expiry rule {rule!r}")
+
+
+def third_wednesday(year: int, month: int) -> pd.Timestamp:
+    first = pd.Timestamp(year=year, month=month, day=1)
+    return first + pd.Timedelta(days=(2 - first.weekday()) % 7 + 14)
+
+
+def decode_expiry(symbol: str, root: str, first_seen: pd.Timestamp,
+                  rule: str = "third_friday") -> pd.Timestamp:
     """ESU0 first seen 2019 -> 2020-09-18. One-digit years resolve to the first
     matching year on or after the contract's first bar."""
     m = re.fullmatch(rf"{root}([{MONTH_CODES}])(\d{{1,2}})", symbol)
@@ -132,15 +161,15 @@ def decode_expiry(symbol: str, root: str, first_seen: pd.Timestamp) -> pd.Timest
         year = y0 + (int(digits) - y0 % 10) % 10
     else:
         year = 2000 + int(digits)
-    exp = third_friday(year, month)
+    exp = nominal_expiry(year, month, rule)
     seen = first_seen.tz_convert(None) if first_seen.tzinfo else first_seen
     if exp < seen.normalize():          # listed in its own year, after expiry month
-        exp = third_friday(year + 10, month)
+        exp = nominal_expiry(year + 10, month, rule)
     return exp
 
 
 def build_contracts(out: pd.DataFrame, root: str, months: str,
-                    data_end: pd.Timestamp) -> pd.DataFrame:
+                    data_end: pd.Timestamp, rule: str = "third_friday") -> pd.DataFrame:
     """One row per outright instrument_id: symbol, expiry, first/last bar."""
     g = out.groupby("instrument_id")
     c = pd.DataFrame({
@@ -152,7 +181,8 @@ def build_contracts(out: pd.DataFrame, root: str, months: str,
         "volume": g["volume"].sum(),
     })
     c["month_code"] = c["symbol"].str[len(root)]
-    c["third_friday"] = [decode_expiry(s, root, f) for s, f in zip(c["symbol"], c["first_ts"])]
+    # "third_friday" = the nominal last trading day under the market's expiry rule
+    c["third_friday"] = [decode_expiry(s, root, f, rule) for s, f in zip(c["symbol"], c["first_ts"])]
     end_day = data_end.tz_convert(None).normalize()
     last_day = c["last_ts"].dt.tz_convert(None).dt.normalize()
     expired = c["third_friday"] < end_day
@@ -403,7 +433,7 @@ def process_market(raw: pd.DataFrame, root: str, cal: Calendar, cfg: Config,
     kind = raw["symbol"].map({s: classify_symbol(s, root) for s in raw["symbol"].unique()})
     integrity = instrument_integrity(raw, root)
     out = raw[kind == "outright"].copy()
-    contracts = build_contracts(out, root, cfg.roll_months, raw["ts_utc"].max())
+    contracts = build_contracts(out, root, cfg.roll_months, raw["ts_utc"].max(), cfg.expiry_rule)
     multi = contracts[contracts["n_symbols"] > 1]
     if len(multi):   # ids are reused by CME; never across two outrights so far
         raise RuntimeError(f"instrument_id used by several outrights: {list(multi.index)}")
@@ -529,15 +559,25 @@ def write_outputs(mkt: str, parts, res: MarketResult, cfg: Config, src: Path) ->
     return meta
 
 
+EQUITY = ("es", "nq")       # share one inferred closure calendar
+
+
 def run(markets: list[str]) -> dict[str, tuple]:
-    cfg = Config.load()
     raws = {}
     for mkt in markets:
         src = next((INTERIM / mkt).glob("*.ohlcv-1m.csv"))
         raws[mkt] = (load_raw(src), src)
-    cal = build_calendar([to_minutes(r["ts_utc"]) for r, _ in raws.values()], cfg)
+    eq = [m for m in markets if m in EQUITY]
+    cals = {}
+    if eq:
+        cal = build_calendar([to_minutes(raws[m][0]["ts_utc"]) for m in eq], Config.load())
+        cals = {m: cal for m in eq}
+    for m in markets:
+        if m not in cals:
+            cals[m] = build_calendar([to_minutes(raws[m][0]["ts_utc"])], Config.load(market=m))
     results = {}
     for mkt, (raw, src) in raws.items():
+        cfg, cal = Config.load(market=mkt), cals[mkt]
         cond = json.loads((INTERIM / mkt / "condition.json").read_text())
         degraded = [d["date"] for d in cond if d["condition"] != "available"]
         res = process_market(raw, mkt.upper(), cal, cfg, degraded)
@@ -551,7 +591,11 @@ def run(markets: list[str]) -> dict[str, tuple]:
     return results
 
 
-def report(results: dict, cfg: Config, roll_year: int = 2019) -> str:
+def report(results: dict, cfg: Config, roll_year: int = 2019, price_end: str | None = None,
+           check_days: tuple = ("2012-06-29", "2015-08-24", "2018-02-05", "2020-03-16", "2022-06-30"),
+           calendar_name: str = "shared ES/NQ calendar") -> str:
+    """price_end: no price, return or roll gap of a session after it is printed
+    (new markets: nothing from the sealed range or later)."""
     out = []
     w = out.append
     hs = cfg.holdout_start
@@ -590,8 +634,9 @@ def report(results: dict, cfg: Config, roll_year: int = 2019) -> str:
         w(f"  {'decided':<11} {'effective':<11} {'old':<6} {'new':<6} {'old vol':>9} "
           f"{'new vol':>9} {'gap':>7}  {'days to exp':>11}  reason")
         for r in yr.itertuples():
+            gap = f"{r.gap:>9.6g}" if price_end else f"{r.gap:>7.2f}"
             w(f"  {r.decision_session:%Y-%m-%d}  {r.effective_session:%Y-%m-%d}  {r.old_symbol:<6} "
-              f"{r.new_symbol:<6} {r.old_volume:>9,.0f} {r.new_volume:>9,.0f} {r.gap:>7.2f}  "
+              f"{r.new_symbol:<6} {r.old_volume:>9,.0f} {r.new_volume:>9,.0f} {gap}  "
               f"{r.days_before_expiry:>11}  {r.reason}")
 
         # roll jump check (main only): a roll bar is the first bar of a
@@ -608,10 +653,13 @@ def report(results: dict, cfg: Config, roll_year: int = 2019) -> str:
         pct = pd.Series({i: (ref[wd[i]] < adj_move[i]).mean() * 100 for i in front.index[at]})
         w(f"\n-- Jumps at roll bars (main, {int(at.sum())} rolls) vs non-roll session "
           f"opens on the same weekday --")
-        w(f"Back-adjusted |move| at roll bars: max {adj_move[at].max():.2f}%")
+        if not price_end:
+            w(f"Back-adjusted |move| at roll bars: max {adj_move[at].max():.2f}%")
         w(f"Percentile among same-weekday non-roll opens: median {pct.median():.0f}, "
           f"max {pct.max():.1f}")
         big = pct[pct > 99]
+        if price_end:
+            big = big[front.session_date[big.index] <= pd.Timestamp(price_end)]
         w(f"Roll bars above the 99th percentile: {len(big)}")
         for i in big.index:
             r = front.loc[i]
@@ -626,17 +674,17 @@ def report(results: dict, cfg: Config, roll_year: int = 2019) -> str:
             w(f"    {r.gap_before:>5} min before {r.ts_chicago:%Y-%m-%d %a %H:%M} CT  {r.symbol}")
 
         w(f"\n-- Daily close check (main): front close of the bar ending 15:00 CT --")
-        for day in ("2012-06-29", "2015-08-24", "2018-02-05", "2020-03-16", "2022-06-30"):
+        for day in check_days:
             row = front[(front.ts_chicago.dt.strftime("%Y-%m-%d %H:%M") == f"{day} 14:59")]
             if len(row):
                 r = row.iloc[0]
-                w(f"    {day} {r.symbol}: {r.close:.2f}")
+                w(f"    {day} {r.symbol}: " + (f"{r.close:.6g}" if price_end else f"{r.close:.2f}"))
             else:
                 w(f"    {day}: no 14:59 CT bar")
 
     res, ((_, _, sess), (_, _, hsess)) = next(iter(results.values()))
     allsess = pd.concat([sess, hsess])
-    w("\n================ SESSIONS (shared ES/NQ calendar) ================")
+    w(f"\n================ SESSIONS ({calendar_name}) ================")
     w(f"Status counts: {allsess.status.value_counts().to_dict()}")
     ex = allsess[allsess.excluded]
     w(f"Excluded sessions: {len(ex)}")
@@ -651,8 +699,22 @@ def report(results: dict, cfg: Config, roll_year: int = 2019) -> str:
     return "\n".join(out)
 
 
+def main(markets: list[str]) -> None:
+    results = run(markets)
+    eq = {m: r for m, r in results.items() if m in EQUITY}
+    if eq:
+        text = report(eq, Config.load())
+        (PROCESSED / "pipeline_report.txt").write_text(text, encoding="utf-8")
+        print(text)
+    for m, r in results.items():
+        if m in EQUITY:
+            continue
+        text = report({m: r}, Config.load(market=m), roll_year=2012, price_end="2015-12-31",
+                      check_days=("2010-12-31", "2012-06-29", "2013-06-20", "2015-01-15", "2015-08-24"),
+                      calendar_name=f"{m.upper()} own calendar")
+        (PROCESSED / f"pipeline_report_{m}.txt").write_text(text, encoding="utf-8")
+        print(text)
+
+
 if __name__ == "__main__":
-    results = run(sys.argv[1:] or ["es", "nq"])
-    text = report(results, Config.load())
-    (PROCESSED / "pipeline_report.txt").write_text(text, encoding="utf-8")
-    print(text)
+    main(sys.argv[1:] or ["es", "nq"])

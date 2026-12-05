@@ -47,8 +47,7 @@ def load_dev_for_sealed_write(market: str, loader=None):
     if loader is not None:
         bars, sessions = loader(market, DEV_START, DEV_END)
     else:
-        if market not in ("es", "nq"):
-            raise ValueError(market)
+        bt.check_market(market)
         end = pd.Timestamp(DEV_END)
         bars = pd.read_parquet(bt.PROCESSED / f"{market}_1m_front.parquet", columns=bt.BAR_COLUMNS,
                                filters=[("session_date", ">=", pd.Timestamp(DEV_START)),

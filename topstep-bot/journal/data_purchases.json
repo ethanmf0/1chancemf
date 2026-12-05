@@ -1,0 +1,66 @@
+{
+  "zn": {
+    "request": {
+      "dataset": "GLBX.MDP3",
+      "symbols": "ZN.FUT",
+      "schema": "ohlcv-1m",
+      "stype_in": "parent",
+      "start": "2010-06-06",
+      "end": "2026-11-28"
+    },
+    "quoted_usd": 24.909039735794,
+    "submitted_utc": "2026-12-05T16:48:00+00:00",
+    "job_id": "GLBX-20261205-RTH48NGHXW",
+    "job": {
+      "id": "GLBX-20261205-RTH48NGHXW",
+      "state": "done",
+      "cost_usd": 24.90903973579407,
+      "billed_size": 382083968,
+      "record_count": 6822928,
+      "dataset": "GLBX.MDP3",
+      "symbols": "ZN.FUT",
+      "schema": "ohlcv-1m",
+      "stype_in": "parent",
+      "start": "2010-06-06T00:00:00.000000000Z",
+      "end": "2026-11-28T00:00:00.000000000Z",
+      "ts_received": "2026-12-05T16:47:59.878298000Z",
+      "ts_process_done": "2026-12-05T16:50:44.086581000Z",
+      "ts_expiration": "2027-01-04T17:00:00.000000000Z",
+      "progress": 100
+    },
+    "billed_usd": 24.90903973579407,
+    "downloaded": true
+  },
+  "6e": {
+    "request": {
+      "dataset": "GLBX.MDP3",
+      "symbols": "6E.FUT",
+      "schema": "ohlcv-1m",
+      "stype_in": "parent",
+      "start": "2010-06-06",
+      "end": "2026-11-28"
+    },
+    "quoted_usd": 28.611084893346,
+    "submitted_utc": "2026-12-05T16:48:02+00:00",
+    "job_id": "GLBX-20261205-PP9DE9JYPK",
+    "job": {
+      "id": "GLBX-20261205-PP9DE9JYPK",
+      "state": "done",
+      "cost_usd": 28.61108489334583,
+      "billed_size": 438870264,
+      "record_count": 7836969,
+      "dataset": "GLBX.MDP3",
+      "symbols": "6E.FUT",
+      "schema": "ohlcv-1m",
+      "stype_in": "parent",
+      "start": "2010-06-06T00:00:00.000000000Z",
+      "end": "2026-11-28T00:00:00.000000000Z",
+      "ts_received": "2026-12-05T16:48:01.657971000Z",
+      "ts_process_done": "2026-12-05T16:51:01.142458000Z",
+      "ts_expiration": "2027-01-04T17:00:00.000000000Z",
+      "progress": 100
+    },
+    "billed_usd": 28.61108489334583,
+    "downloaded": true
+  }
+}

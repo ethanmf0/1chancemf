@@ -42,6 +42,38 @@ exclusions:
       end: "2015-01-01T23:00:00Z"     # 17:00 CT, next scheduled open
       reason: "No data from 2014-12-30 16:15 CT to 2015-01-01; not flagged in condition.json"
 
+# Per-market overrides (limit round, 2026-12-05). ES and NQ have no entry: the
+# settings above are theirs and they share one inferred closure calendar. Each
+# market below infers closures from its own bars only. Neither had the 15:15
+# equity halt.
+markets:
+  zn:
+    equity_halt: false
+    roll:
+      months: [H, M, U, Z]
+      # Last trading day = 7th business day before the last business day of the
+      # contract month (CME clearing advisory / CFTC filing
+      # https://cftc.gov/filings/ptc/ptc122315cbotdcm001.pdf, seen via search
+      # 2026-12-05). The forced roll is only a backstop behind the volume rule:
+      # in 2010-2015 the next contract's volume overtook 12-15 weekdays before
+      # the last trading day (22 of 22 rolls), around the start of the contract
+      # month, so the backstop is 11. (Volumes only; no prices or P&L used.)
+      # No position is held overnight, so delivery notices do not arise.
+      expiry_rule: ust_note
+      force_business_days_before_expiry: 11
+  6e:
+    equity_halt: false
+    roll:
+      months: [H, M, U, Z]
+      # Trading ends the 2nd business day before the 3rd Wednesday of the
+      # contract month, usually Monday, 09:16 CT
+      # (https://www.cmegroup.com/cn-t/markets/fx/g10/euro-fx.contractSpecs.html,
+      # seen via search 2026-12-05). Backstop 0: the old contract is never
+      # front in its last trading session. In 2010-2015 volume overtook on the
+      # Friday before the Monday expiry in 21 of 22 rolls.
+      expiry_rule: fx
+      force_business_days_before_expiry: 0
+
 # Final holdout (CLAUDE.md). Sessions dated on or after this go only to the
 # *_holdout.parquet files.
 holdout_start: "2023-01-01"

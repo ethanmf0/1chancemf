@@ -26,10 +26,37 @@ contracts:
     point_value: 2.0       # tick = $0.50
     fee_per_side: 0.61     # TopstepX, verified 2026-12-02, article 8284213
 
-# Contract used when --contract is not given.
+  # Limit round (2026-12-05). Fees: TopstepX round turn ZN $2.62, 6E $4.22,
+  # M6E $1.00, https://help.topstep.com/en/articles/8284213, verified by the
+  # Build chat 2026-12-05. Prices in the processed data are ZN and 6E prices.
+  ZN:
+    root: ZN
+    tick_size: 0.015625    # 1/2 of 1/32 point = $15.625
+    point_value: 1000.0    # https://www.cmegroup.com/trading/interest-rates/basics-of-us-treasury-futures.html (seen 2026-12-05)
+    fee_per_side: 1.31
+  6E:
+    root: 6E
+    tick_size: 0.00005     # = $6.25 on EUR 125,000
+    point_value: 125000.0  # https://cmegroup.com/markets/fx/g10.html FX product guide (seen 2026-12-05)
+    fee_per_side: 2.11
+  M6E:
+    root: 6E
+    tick_size: 0.0001      # = $1.25 on EUR 12,500: twice the 6E tick
+    point_value: 12500.0   # https://cmegroup.com/trading/fx/e-micros/e-micro-euro_contractSpecs_futures.html (seen 2026-12-05)
+    fee_per_side: 0.50
+
+# Contract used when --contract is not given: the TopstepX tradable one.
 default_contract:
   es: MES
   nq: MNQ
+
+# The same for the markets added in the limit round. Research ticks of these
+# markets are this contract's ticks. Cross-account hedge rule (later
+# multi-account work): ES and NQ are one correlated group; zn and 6e are each
+# their own group unless Topstep says otherwise.
+new_market_contract:
+  zn: ZN
+  6e: M6E
 
 backtest:
   slippage_ticks_per_side: 1   # against you on every market and stop fill

@@ -56,3 +56,40 @@ Both are Task 3 checks.
 No strategy results written: workbook not refreshed.
 
 STOP: waiting for the owner's written approval of an exact list and total.
+
+## Task 3: download and pipeline for ZN and 6E (2026-12-05) - one part waiting for a decision
+
+Owner approval: ZN.FUT + 6E.FUT parent, ohlcv-1m, quoted $53.52, stop above $56. Re-quote $53.5201.
+Billed (Databento job details): ZN $24.909, 6E $28.611, total $53.52. Ledger: journal/data_purchases.json.
+Inspection report: journal/2026-12-05_raw_data_inspection_zn_6e.md.
+
+### Done
+- research/data_download.py (new; tests/test_data_download.py): only the approved list, re-quote with the $56
+  cap, one batch job per market, never retried, hashes checked, billed cost recorded.
+- research/data_pipeline.py + config/sessions.yaml `markets:`: per-market roll rule, expiry rule, no 15:15 halt,
+  own closure calendar. 2023+ in *_holdout.parquet.
+- ES/NQ: all 12 processed parquet files and the report rebuilt byte-identical (rebuilt into a scratch folder;
+  no automated test for this, only for the unchanged ES/NQ settings).
+- Forced-roll backstops: ZN 11 weekdays, 6E 0. My first values (17 and 2) fired before volume moved (64 of 67
+  and 66 of 66 rolls forced). New values set from volume crossover timing in 2010-2015 (volumes only).
+- research/inspect_raw.py: new markets list no price examples from 2016 on.
+- config/contracts.yaml: ZN, 6E, M6E; `new_market_contract` (separate key, so the existing test on
+  `default_contract` stays as it is); correlation-group note. GC and CL not bought, not added.
+- research/backtester.py load_market, components/data.py: accept configured markets; seal and holdout tests for
+  zn and 6e (tests/test_new_markets.py).
+- Tests: 567 passed. parity_check on stored menu v1 combos (10 per market, seed 2): all ok.
+
+### Not done: waiting for the owner (new design decisions, Opus rule in the plan review)
+A. Research tick for new markets. The plan says: thread tick size through features, intraday, setups, triggers,
+   exits, procedure, combo_engine, stage1, proc_null. 6E/M6E prices are decimals: comparisons such as
+   close >= level + 2 ticks then fail on float error unless tolerances are added in many places, including the
+   shared fill functions. Proposed instead: convert new-market prices once, at load, to research units
+   (price / tradable tick x 0.25). All grids become exact, the engine and fill rules stay untouched, ES/NQ
+   cannot change, and $ P&L is the same (point value = tick value / 0.25). Cost: stored new-market prices and
+   limit prices are in research units, not quoted prices.
+B. 6E roll gap (see the inspection report, point 1). Proposed: for ZN and 6E use the median of new minus old
+   over the last 60 common minutes of the decision session; ES/NQ unchanged. Changes adj_offset only.
+
+Until A is decided the combo engine does not run on zn or 6e (no round-level setting for them in
+config/combos_v1.yaml).
+

@@ -161,8 +161,10 @@ class Report:
     wide_examples: list[tuple[float, str, str]] = field(default_factory=list)
 
 
-def scan(csv_path: Path, market: str, root: str):
-    """Pass 1: per-instrument stats, bar checks, daily volume per outright."""
+def scan(csv_path: Path, market: str, root: str, examples_before: str = "9999"):
+    """Pass 1: per-instrument stats, bar checks, daily volume per outright.
+    Counts cover every row; rows or moves with prices are listed as examples
+    only before `examples_before` (new markets: nothing from the sealed range)."""
     rep = Report(market)
     daily_vol: dict[str, Counter] = defaultdict(Counter)  # utc date -> key -> vol
     with csv_path.open(newline="", encoding="utf-8") as f:
@@ -204,7 +206,7 @@ def scan(csv_path: Path, market: str, root: str):
 
             for p in bar_problems(o, h, l, c, v, st.kind):
                 rep.problems[p] += 1
-                if len(rep.problem_examples[p]) < 5:
+                if len(rep.problem_examples[p]) < 5 and ts < examples_before:
                     rep.problem_examples[p].append(",".join(row))
             if st.kind == "spread" and min(o, h, l, c) < 0:
                 rep.negative_spread_bars += 1
@@ -213,11 +215,12 @@ def scan(csv_path: Path, market: str, root: str):
                 daily_vol[ts[:10]][key] += v
                 if c > 0 and (h - l) / c * 100 > RANGE_PCT:
                     rep.wide_bars += 1
-                    rep.wide_examples.append(((h - l) / c * 100, ts, st.symbol))
+                    if ts < examples_before:
+                        rep.wide_examples.append(((h - l) / c * 100, ts, st.symbol))
                 if 0 < m - st.prev_min <= SPIKE_MAX_GAP_MIN and st.prev_close > 0:
                     move = (c / st.prev_close - 1) * 100
                     if abs(move) > SPIKE_PCT:
-                        rep.spikes.append((move, ts, st.symbol))
+                        rep.spikes.append((move if ts < examples_before else 0.0, ts, st.symbol))
             st.prev_min = max(st.prev_min, m)
             st.prev_close = c
     front = {d: vols.most_common(1)[0][0] for d, vols in daily_vol.items()}
@@ -310,7 +313,7 @@ def render(rep: Report, n_front_minutes: int, gaps, cond: Counter,
     w(f"Duplicate timestamps within an instrument: {dups:,}")
     w(f"Out-of-order timestamps within an instrument: {ooo:,}")
     w(f"Outright bars with |close-to-close| > {SPIKE_PCT}%: {len(rep.spikes):,}")
-    for move, ts, sym in sorted(rep.spikes, key=lambda x: -abs(x[0]))[:10]:
+    for move, ts, sym in sorted((s for s in rep.spikes if s[0]), key=lambda x: -abs(x[0]))[:10]:
         w(f"    {move:+7.2f}%  {ts[:16]}  {sym}")
     w(f"Outright bars with high-low range > {RANGE_PCT}% of close: {rep.wide_bars:,}")
     for pct, ts, sym in sorted(rep.wide_examples, reverse=True)[:10]:
@@ -366,7 +369,8 @@ def inspect_market(market: str) -> str:
     hashes["decompressed size"] = f"{csv_path.stat().st_size:,} bytes"
 
     root = market.upper()
-    rep, front = scan(csv_path, market, root)
+    before = "9999" if market in ("es", "nq") else "2016-01-01"
+    rep, front = scan(csv_path, market, root, before)
     n_front, gaps = front_month_gaps(csv_path, front)
     text = render(rep, n_front, gaps, load_conditions(raw_dir / "condition.json"),
                   bad_condition_days(raw_dir / "condition.json"), hashes)

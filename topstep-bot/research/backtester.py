@@ -20,7 +20,8 @@ Rules (each has a test in tests/test_backtester.py):
   * No position, and no pending order, survives a session end, so nothing is
     held across a contract roll. A contract change inside a session raises.
   * Excluded sessions are dropped before the run: no calls, no trades.
-  * Only data/processed/{es,nq}_1m_front.parquet. Holdout (2023+) is refused.
+  * Only data/processed/<market>_1m_front.parquet for a configured market.
+    Holdout (2023+) is refused.
   * P&L uses raw prices. Indicators get point-in-time back-adjusted prices.
 
 Usage:
@@ -123,11 +124,25 @@ BAR_COLUMNS = ["ts_utc", "ts_chicago", "session_date", "open", "high", "low",
                "excluded"]
 
 
+def tradable_contracts() -> dict:
+    """market -> TopstepX contract name, for every configured market."""
+    c = load_yaml("contracts.yaml")
+    return {**c["default_contract"], **(c.get("new_market_contract") or {})}
+
+
+def markets() -> tuple:
+    return tuple(tradable_contracts())
+
+
+def check_market(market: str) -> None:
+    if market not in markets():
+        raise ValueError(f"market must be one of {markets()}, got {market!r}")
+
+
 def load_market(market: str, start: str | None = None, end: str | None = None,
                 holdout_start: str = "2023-01-01"):
     """Load ONLY {market}_1m_front.parquet (never *_holdout)."""
-    if market not in ("es", "nq"):
-        raise ValueError(f"market must be 'es' or 'nq', got {market!r}")
+    check_market(market)
     bars_path = PROCESSED / f"{market}_1m_front.parquet"
     sess_path = PROCESSED / f"{market}_sessions.parquet"
     for p in (bars_path, sess_path):
@@ -763,7 +778,7 @@ def load_strategy(name: str, seed: int | None, params: dict) -> Strategy:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--market", required=True, choices=["es", "nq"])
+    ap.add_argument("--market", required=True, choices=list(markets()))
     ap.add_argument("--contract", help="default: MES for es, MNQ for nq")
     ap.add_argument("--strategy", required=True)
     ap.add_argument("--seed", type=int, default=None)
@@ -782,7 +797,7 @@ def main(argv=None) -> int:
         cfg.slippage_ticks = a.slippage_ticks
     if a.flat_time:
         cfg.flat_time_ct = a.flat_time
-    cname = a.contract or load_yaml("contracts.yaml")["default_contract"][a.market]
+    cname = a.contract or tradable_contracts()[a.market]
     spec = load_contract(cname)
     if spec.root.lower() != a.market:
         raise SystemExit(f"{cname} does not trade on market {a.market}")
