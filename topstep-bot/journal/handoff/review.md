@@ -1,0 +1,5 @@
+# Brief: break-even map, add a mini-contract column (small, no new look)
+
+From: Build chat for the owner, 2026-12-05. /clear first; Sonnet; no plan needed unless something is unclear (then ask). Commit, short result in journal/handoff/result.md, then stop.
+
+Task: extend research/breakeven_map.py and journal/results/breakeven_edge_map.md with ES and NQ (one mini) next to MES and MNQ (ten micros, same exposure). Fees from config/contracts.yaml (ES/NQ $3.78 round turn; MES/MNQ $1.22; source help.topstep.com/en/articles/8284213, verified 2026-12-05). Same synthetic shapes, spreads (in index points, so identical exposure), trade counts, null and rule variants as the existing run; only the contract and its fee change. Report the minimum net expectancy per trade in ES/NQ ticks and in index points, and the difference vs ten micros. Synthetic only: not a trial, no ledger rows. Note in the report: a mini moves in 10-micro steps, so sizing is coarser under the $2,000 trailing drawdown (1 ES ~ 10 MES).

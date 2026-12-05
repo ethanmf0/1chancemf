@@ -14,7 +14,7 @@ Then: live decay alarm, more markets (micro gold/crude, RTY, YM), live warm-up, 
 - 6E bought and processed, PARKED (prior-settlement prints in the front month). ZN clean, no edge found.
 - Sealed partitions never opened. Databento credit about $12 left (owner to confirm).
 - Open before any limit strategy reaches an exam: research/validation.py's matched null assumes market entries.
-- Owner decision pending on the direction of the project.
+- 2026-12-05 evening: new-candidate search (Strategy Research chat) found no credible candidate. Muravyev-Bondarenko appendix read: EU-open 2nd part (1:30-3:30 ET = 00:30-02:30 CT) carries 5.9% of the 7.6% yearly return and is the only part predicted by pre-EU-open volatility; sample 2004-2018; reported flat in 2021-2025. Too small for the break-even line and fading. Owner direction: PAUSE the strategy search; infrastructure kept. Small task queued: mini-fee column in the break-even map.
 
 ## Multi-account skeleton (agreed 2026-12-02)
 

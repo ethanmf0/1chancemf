@@ -415,6 +415,14 @@ def mini_section(be: pd.DataFrame, meta: dict) -> list:
                  f"points) lower. Net E needed differs in {int((d.abs() > 1e-9).sum())} of {len(d)} comparable "
                  f"cells" + (f" (from {d.min():+.2f} to {d.max():+.2f} ticks)" if len(d) else "")
                  + f"; where it does not, the gross edge needed is {saving:.1f} ticks lower with the mini.")
+        moved = g[g["diff"].abs() > 1e-9]
+        floor = g[(g.micro_net_ticks.str.startswith("<=")) & ~g.net_ticks.str.startswith("<=")]
+        if len(moved) or len(floor):
+            scales = sorted(set(moved.scale) | set(floor.scale))
+            L.append(f"  - The differing cells are all at spread {', '.join(f'{x:g}' for x in scales)} ticks"
+                     + (f"; {len(floor)} more are at the grid floor for the micros and above it for the mini"
+                        if len(floor) else "")
+                     + ". A cheaper zero-edge null is harder to beat, so the mini's net bar rises there.")
     L += ["", "Sizing: a mini moves in 10-micro steps, so sizing is coarser under the $2,000 trailing drawdown "
           "(1 ES ~ 10 MES, 1 NQ ~ 10 MNQ). This map holds the size at one mini; it does not value the "
           "finer steps of micros.", "",
