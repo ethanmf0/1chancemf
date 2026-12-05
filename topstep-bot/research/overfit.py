@@ -250,10 +250,13 @@ def spa_test(matrix, n_boot: int = 2000, mean_block: float = 5.0, seed: int = 1)
     t_obs = np.where(ok, sq * d / np.where(ok, omega, 1.0), -np.inf)
     T = max(float(t_obs.max()), 0.0)
     thr = -math.sqrt(2 * math.log(math.log(n)))
-    mu_c = np.where(t_obs >= thr, d, 0.0)              # consistent: recentre poor models out
-    mu_l = np.maximum(d, 0.0)                           # lower: recentre every model
+    # Hansen (2005): bootstrap statistic = resample mean - g(d); g_l = max(d, 0),
+    # g_c = d where t >= -sqrt(2 log log n) else 0 (poor models stay out),
+    # g_u = d (every model recentred, as White's RC). p_l <= p_c <= p_u.
+    mu_c = np.where(t_obs >= thr, d, 0.0)
+    mu_l = np.maximum(d, 0.0)
     out = {}
-    for name, mu in (("spa_p", mu_c), ("spa_p_lower", mu_l), ("spa_p_upper", np.zeros(N))):
+    for name, mu in (("spa_p", mu_c), ("spa_p_lower", mu_l), ("spa_p_upper", d)):
         z = np.where(ok, sq * (boot - mu) / np.where(ok, omega, 1.0), -np.inf)
         tb = np.maximum(z.max(axis=1), 0.0)
         out[name] = float((1 + np.sum(tb >= T)) / (1 + n_boot))

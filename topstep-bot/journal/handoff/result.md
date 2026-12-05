@@ -185,3 +185,63 @@ Unsure about (all written down in config/combos_v1.yaml `readings` before the ru
 - The full test suite now takes about 6 minutes instead of 1.5; profiling shows only backtester and simulator
   time in the slow tests (no changed code on their path), so I put it down to machine load (thousands of new
   files under results/) and did not chase it further.
+
+## Task 5: PE v2, its sanity runs, design look D1 (2026-12-05)
+
+PE v2 (owner's Task 3 review) built in research/procedure.pe_v2: score = annualised Sharpe of a cell's daily
+DRIFT-ADJUSTED GROSS P&L (per trade gross - side x the market's mean RTH move per minute over that window x
+holding minutes; market moves from design sessions, results/combos/v1/design/market_moves.parquet); pool = cells
+meeting rule 1, each at its best training-score exit; pooled Spearman; pass = real Spearman above the 90th
+percentile of 500 null (ii) Spearmans with the same score. P1/P1b selection unchanged (still net Sharpe).
+Reading (recorded in research/design_run.py before the run): a null draw's design screen = OOS > 0 at 1 and 2
+ticks AND its PE v2 Spearman above the null (ii) 90th percentile; the old screen is reported beside it.
+
+Sanity (results/design_run/pe2sanity, 200 null (ii) draws per universe; resumable after the power cut):
+- 200 noise universes (costs on): PE v2 passes in 8.0% (limit 10%: OK). Median Spearman -0.002 (PE v1 on
+  the same kind of noise: ~0.5).
+- Planted edge, 3 cells with gross edge = 1 round trip every year (the owner's example), 100 universes:
+  detected in 9% -- NOT "most draws", no better than noise. Extra power check (100 null draws each, 50
+  universes): 10 planted cells 76%, 30 cells 100%. A pooled rank correlation over ~190 cells cannot see a
+  handful of strong cells; it sees broad persistence only.
+- Unit tests: cost drag no longer creates persistence; a long-biased universe in a drifting market persists
+  without the drift term and not with it; flips of every day leave the Spearman unchanged.
+
+Design look D1, run 20261205-035734_design_D1 (report journal/results/design_look_D1.md; ledger rows look D1
+for P1 and P1b, family procedure_looks; workbook refreshed):
+- P1 and P1b stand aside in all three rounds: 0 eligible combos, 0 trades, OOS net $0. No combo reaches
+  rule 4 (t >= 2) in any training window; the highest t among net-positive combos is 1.63 / 1.99 / 1.17.
+- PE v2: Spearman 0.131 (541 cell-rounds), null (ii) 90th percentile 0.101, share of null draws >= real
+  0.054, plain permutation p 0.0006 -> PASS. Carried by the top training quintile, mainly ES T5 (VWAP band
+  fade: training score 1.40, next year 1.22), whose small per-trade gross edge does not survive costs.
+- PE v1 (reported only): Spearman 0.242, p 0.0001 (cost drag, as Task 3 showed).
+- Null design-screen false-pass rates (500 each): null (ii) P1 0.4%, P1b 1.4%; null (i) P1 1.6%, P1b 5.0%
+  (old screen: 0.8% / 5.8% / 11.4% / 35.8%).
+- CHECKPOINT C1 as defined (PE v2 pass AND null (ii) rate <= 5%): PASS for both procedures. But both
+  procedures trade nothing, so the pass says only that a gross ranking effect persists, not that P1/P1b can
+  exploit it. Under the registered pass criteria (PA, PC needs >= 150 OOS trades) a zero-trade design phase
+  points to a fail at the inner exam unless 2016-2018 differ sharply.
+- Combo universe (2010-06 to 2015, daily net at 1 tick): effective N 256 by clustering (eigenvalue 682,
+  raw 2,744); Sharpe variance across combos 1.49; PBO 0.076 (median logit 3.16); Hansen SPA p 0.977
+  (lower 0.642, upper 1.000), White RC p 1.000. Deflated Sharpe n/a (no stream).
+
+Bug found and fixed during the task: overfit.spa_test's "upper" p used no recentring instead of Hansen's full
+recentring (from Task 3). The D1 run printed upper 0.9155; recomputed on the same matrix after the fix: 1.000
+(consistent, lower and RC p unchanged). Test added (p_lower <= p_consistent <= p_upper).
+
+Files changed: research/procedure.py (pe_v2, rule1 helper, Universe sh/side/moves), research/proc_null.py
+(per-draw seeds, PE v2 null, synthetic sides/holds/moves), research/design_run.py (new: sanity + D1, crash-safe
+checkpoints), research/combo_engine.py (market moves), research/overfit.py (effective_n_dense, SPA upper fix),
+tests/test_pe_v2.py (13), tests/test_spa.py (+1). Note: synthetic_universe draws differ from Task 3's, so the
+Task 3 sanity run (20261204-203203) does not reproduce bit for bit with the new code.
+
+What it means: the machinery works end to end and the nulls say it does not invent passes, but on menu v1
+neither procedure finds a single combo strong enough to trade in 2010-2015; the one persistent effect PE v2
+picks up is a gross effect smaller than costs. C1 passes on paper; the decision to freeze (or to redesign the
+menu or procedures instead) is the owner's. Nothing was opened in the sealed partition.
+
+Unsure about:
+- The null design-screen definition with PE v2 (a draw judged against the null's own 90th percentile) is my
+  reading of "C1 becomes ...".
+- Each cell's best of 14 exits by training score biases training scores upward; it is the same for real and
+  null draws, so the comparison stays fair, but the level is optimistic.
+- PE v2's p is about 0.054 against null (ii): a pass at the 90% line, not a strong one.

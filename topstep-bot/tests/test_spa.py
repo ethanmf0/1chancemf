@@ -58,3 +58,12 @@ def test_eigen_effective_n():
     assert o.li_ji([1.0] * 7) == pytest.approx(7.0)
     const = np.hstack([ind[:, :3], np.zeros((2000, 2))])
     assert o.effective_n_eigen(const)["n_constant"] == 2
+
+
+def test_spa_p_values_are_ordered_lower_consistent_upper():
+    rng = np.random.default_rng(7)
+    X = np.hstack([rng.normal(0.02, 1, (500, 5)), rng.normal(-0.3, 1, (500, 40)),
+                   rng.normal(-0.08, 1, (500, 10))])
+    r = o.spa_test(X, n_boot=500, seed=3)
+    assert r["spa_p_lower"] <= r["spa_p"] <= r["spa_p_upper"]
+    assert r["spa_p_lower"] < r["spa_p_upper"]                    # the bad columns make a difference
