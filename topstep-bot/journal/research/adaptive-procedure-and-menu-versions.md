@@ -2,6 +2,8 @@
 
 Copied into the repo by the Build chat on 2026-12-04 from the claude.ai Project doc claude/adaptive-procedure-and-menu-versions.md (verbatim). The Project doc is the master; if they differ, ask the owner.
 
+AMENDMENT 2026-12-04 (owner, before any real combo data): the persistence criterion PE in section 4.6 and the persistence half of CHECKPOINT C1 are replaced by PE v2. Full definition: the "Task 3 review" section of journal/handoff/review.md (archived later under journal/handoff/archive/). Null (i) and null (ii) are defined in research/proc_null.py and journal/handoff/result.md (Task 3). P1/P1b SELECTION is unchanged (still ranks on net Sharpe). The claude.ai Project copy of this document has the full amended text.
+
 Research track CL, owner decisions of 2026-12-03 recorded (12:59 and 13:03 London), procedures P1 and P1b pre-registered. Research only. Stage 1 (setups only, 2010-06-07 to 2015-12-31) was run by the Build chat on 2026-12-03 and its result is in section 4.9; P1 and P1b themselves have not been run and are unchanged. No brief has been written; the Build chat queues the engine work after the current rounds.
 
 ## 1. Owner decisions (2026-12-03)

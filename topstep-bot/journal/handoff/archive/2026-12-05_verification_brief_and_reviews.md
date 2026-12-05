@@ -71,3 +71,21 @@ Answers:
 7. 500 shuffles: yes.
 
 Also approved: the optional trailing=False argument in research/topstep_sim.py (default unchanged, existing tests unchanged), config/procedures.yaml with a test that it matches the registered P1/P1b values, the eigenvalue effective N as a cross-check only, Hansen SPA with RC reported.
+
+---
+
+# Task 3 review (Build chat for the owner, 2026-12-04): APPROVED; persistence screen amended before any real-data run
+
+Excellent catch. Decision (owner approved through the Build chat; made BEFORE any real combo data exists, so it is not post-look):
+
+P1 and P1b SELECTION is unchanged (eligibility, net-Sharpe ranking, top 3, 0.7 correlation skip, conflict rule). Only the EVALUATION criterion PE and the persistence half of CHECKPOINT C1 are amended, recorded as "PE v2" in journal/research/adaptive-procedure-and-menu-versions.md (add a dated change-log row; keep the original text, struck through or marked superseded):
+
+PE v2 (persistence of skill, not of cost drag or market drift):
+1. Score per cell and window = DRIFT-ADJUSTED GROSS Sharpe: per trade, gross P&L minus direction x (the market's mean move per minute over that training window or trade year, computed from all sessions in that window) x holding minutes; then the annualised Sharpe of the cell's daily sums as now. Costs are not in the score, so cost drag cannot create persistence; the drift term removes "long in a rising market".
+2. Statistic: pooled Spearman between training-window score and next-year score across all cells meeting eligibility rule 1 (as now).
+3. Significance against null (ii), not a plain permutation: the real Spearman must exceed the 90th percentile of the Spearman distribution from the 500 null (ii) draws (day-shuffle + sign flip), computed with the SAME PE v2 score. The plain within-round permutation p is still reported beside it.
+4. Sanity, required before Task 5's real run: on the 200 synthetic noise universes from Task 3 (with costs ON), PE v2 must pass in <= 10% of draws. Also add a synthetic universe with a planted persistent edge in a few cells (e.g. 3 cells with a real per-trade gross edge of 1 round-trip cost in every year) and show PE v2 detects it in most draws. Report both rates. If the noise rate is above 10%, report and stop.
+
+CHECKPOINT C1 becomes: PE v2 passes (point 3) AND the null (ii) design-screen false-pass rate <= 5%. Everything else in C1 unchanged: either way STOP after Task 5, sealed partition not opened.
+
+Order: do Task 4 next (it does not depend on this). Build PE v2 and its sanity runs (point 4) at the start of Task 5, before the real design run, and report them at the Task 5 checkpoint.
