@@ -30,7 +30,10 @@ from scipy import stats as sps
 PERIODS_PER_YEAR = 252
 FIELDS = ["trial_id", "run_utc", "script", "family", "variant", "params", "market",
           "period_start", "period_end", "n_days", "n_trades", "net", "sharpe", "skew",
-          "kurt", "exam_look", "backfill", "daily_file", "code_commit"]
+          "kurt", "exam_look", "backfill", "daily_file", "code_commit",
+          # verification round 2026-12-04 (older rows blank): menu version of a combo,
+          # procedure (P1, P1b, ...), walk-forward look (D1, X1, ...), trade partition
+          "menu_version", "procedure", "look_id", "partition"]
 COUNT_MODES = ("family", "all")
 
 
@@ -104,10 +107,7 @@ class Ledger:
         self.csv.parent.mkdir(parents=True, exist_ok=True)
         new = not self.csv.exists() or self.csv.stat().st_size == 0
         if not new:
-            with open(self.csv, newline="", encoding="utf-8") as f:
-                head = next(csv.reader(f))
-            if head != FIELDS:
-                raise RuntimeError(f"{self.csv.name}: header does not match the code")
+            self.migrate()
         with open(self.csv, "a", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
             if new:
@@ -115,20 +115,44 @@ class Ledger:
             for r in rows:
                 w.writerow({k: r.get(k, "") for k in FIELDS})
 
+    def migrate(self) -> None:
+        """An older ledger whose header is a prefix of FIELDS is rewritten once
+        with the new header (old rows get blank new columns). Any other
+        mismatch is an error."""
+        with open(self.csv, newline="", encoding="utf-8") as f:
+            rows = list(csv.reader(f))
+        head = rows[0]
+        if head == FIELDS:
+            return
+        if FIELDS[:len(head)] != head:
+            raise RuntimeError(f"{self.csv.name}: header does not match the code")
+        pad = [""] * (len(FIELDS) - len(head))
+        with open(self.csv, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(FIELDS)
+            w.writerows(r + pad for r in rows[1:])
+
     def record(self, *, trial_id: str, script: str, family: str, variant: str,
                params: dict | None, market: str, daily: pd.DataFrame | None,
                n_trades: int | None, net: float | None = None, code_commit: str = "",
                exam_look: bool = False, backfill: str = "",
-               period: tuple | None = None, run_utc: str | None = None) -> dict:
+               period: tuple | None = None, run_utc: str | None = None,
+               write: bool = True, **extra) -> dict:
         """Build a row from a daily net frame (session_date, net_pnl), save the
-        series, append the row. `daily` None: what is known, stats blank."""
+        series, append the row. `daily` None: what is known, stats blank.
+        extra: menu_version, procedure, look_id, partition. write=False: build
+        the row and save the series only (append the rows in one call)."""
+        bad = set(extra) - {"menu_version", "procedure", "look_id", "partition"}
+        if bad:
+            raise TypeError(f"unknown ledger fields {sorted(bad)}")
         trial_id = safe_id(trial_id)
         row = {"trial_id": trial_id,
                "run_utc": run_utc or datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "script": script, "family": family, "variant": variant,
                "params": json.dumps(params, sort_keys=True, default=str) if params else "",
                "market": market, "n_trades": "" if n_trades is None else int(n_trades),
-               "exam_look": bool(exam_look), "backfill": backfill, "code_commit": code_commit}
+               "exam_look": bool(exam_look), "backfill": backfill, "code_commit": code_commit,
+               **extra}
         if daily is not None and len(daily):
             s = series_stats(daily["net_pnl"])
             dates = pd.to_datetime(daily["session_date"])
@@ -141,7 +165,8 @@ class Ledger:
             if period:
                 row["period_start"], row["period_end"] = period
             row["net"] = "" if net is None else _r(net, 2)
-        self.append([row])
+        if write:
+            self.append([row])
         return row
 
 

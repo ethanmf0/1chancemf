@@ -5,7 +5,8 @@ One row per session date (oldest first). Raw prices within the session;
 p_j seen from session i is p_j + offset_j - offset_i (adjusted()).
 
 Columns
-  session_date, excluded, early (early close or closed), offset
+  session_date, excluded, early (closes before the 15:00 CT flat time, or
+  closed; see early_close()), offset
   rth_n, max_rth_gap (longest run of missing minutes inside 08:30-14:59, edges
   included), full (not excluded, not early, has its 14:59 bar)
   rth_high, rth_low, rth_close (close of the 14:59 bar), rth_volume, rth_range_ticks
@@ -47,6 +48,27 @@ def adjusted(values, offsets, current_offset: float) -> np.ndarray:
     return np.asarray(values, float) + np.asarray(offsets, float) - float(current_offset)
 
 
+def early_close(sessions: pd.DataFrame) -> np.ndarray:
+    """Early close = the session closes early (closed_at_end) AND the
+    backtester's forced flat moves before the normal flat time (15:00 CT):
+    last bar + 1 minute - early_close_buffer < flat time. Owner decision
+    2026-12-05: the 2010-2012 Friday sessions that close at 15:15 CT are full
+    sessions, not early closes. Without last_bar_ct, closed_at_end alone."""
+    flag = sessions["closed_at_end"].astype(bool).to_numpy()
+    if "last_bar_ct" not in sessions:
+        return flag
+    from research import backtester as bt
+    cfg = bt.default_engine_config()
+    h, m = cfg.flat_time_ct.split(":")
+    flat = int(h) * 60 + int(m)
+    lb = pd.to_datetime(sessions["last_bar_ct"])
+    if lb.dt.tz is not None:
+        lb = lb.dt.tz_convert("America/Chicago")
+    mins = (lb.dt.hour * 60 + lb.dt.minute).to_numpy(float)
+    before = ~np.isfinite(mins) | (mins + 1 - cfg.early_close_buffer_min < flat)   # no bars: closed
+    return flag & before
+
+
 def build(bars: pd.DataFrame, sessions: pd.DataFrame | None, with_sigma: bool = True) -> pd.DataFrame:
     b = bars.sort_values("ts_utc", kind="stable").reset_index(drop=True)
     sd = b["session_date"].to_numpy().astype("datetime64[D]")
@@ -63,7 +85,7 @@ def build(bars: pd.DataFrame, sessions: pd.DataFrame | None, with_sigma: bool = 
     if sessions is not None and len(sessions):
         s = sessions.copy()
         s["session_date"] = pd.to_datetime(s["session_date"])
-        early_dates = set(s.loc[s["closed_at_end"].astype(bool), "session_date"])
+        early_dates = set(s.loc[early_close(s), "session_date"])
         if "excluded" in s:
             excl_dates = set(s.loc[s["excluded"].astype(bool), "session_date"])
 

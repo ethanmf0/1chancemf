@@ -145,6 +145,20 @@ def test_vwap_by_hand_on_three_bars():
     assert t["vwap_pv"] / t["vwap_v"] == pytest.approx((1016.6666667 + 3060 + 5880) / 100)
 
 
+def test_early_close_means_flat_before_15_00():
+    # owner decision 2026-12-05: a 15:15 CT close (2010-2012 Fridays) is a full session
+    sess = pd.DataFrame({"session_date": pd.to_datetime(["2012-03-02", "2012-11-23", "2012-03-05", "2012-12-25"]),
+                         "closed_at_end": [True, True, False, True],
+                         "last_bar_ct": [pd.Timestamp("2012-03-02 15:14", tz=CT),
+                                         pd.Timestamp("2012-11-23 12:14", tz=CT),
+                                         pd.Timestamp("2012-03-05 16:14", tz=CT), pd.NaT]})
+    assert features.early_close(sess).tolist() == [False, True, False, True]
+    sess.loc[0, "last_bar_ct"] = pd.Timestamp("2012-03-02 15:03", tz=CT)      # flat 14:59 < 15:00
+    assert bool(features.early_close(sess)[0])
+    sess.loc[0, "last_bar_ct"] = pd.Timestamp("2012-03-02 15:04", tz=CT)      # flat exactly 15:00
+    assert not bool(features.early_close(sess)[0])
+
+
 def test_gap_rule_early_close_excluded_and_missing_bars():
     dates = pd.bdate_range("2012-03-05", periods=5)
     frames = [session_bars(dates[0], 0),

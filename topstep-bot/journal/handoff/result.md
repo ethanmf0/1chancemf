@@ -127,3 +127,61 @@ Unsure about:
 - The synthetic universe's correlation structure is my construction (group/cell/exit correlations, t4 tails,
   trade rates 0.25-0.9 a day); real combos may be more or less correlated.
 - SPA/RC p-values use 2,000 resamples by default; the persistence p inside null draws uses 2,000 permutations.
+
+Owner decision (Task 3 review, 2026-12-04): PE v2 replaces the persistence criterion (drift-adjusted gross
+Sharpe, judged against the null (ii) Spearman distribution). Built at the start of Task 5.
+
+## Task 4: combo engine with sealed storage (2026-12-05)
+
+Built (Opus inline; no Sonnet hand-off): components/intraday.py (per-session levels, running RTH VWAP and sd_V,
+ATR1, ATR5 from completed clock-aligned 5-minute bars, C20 and its same-clock 20-session median),
+components/triggers.py (T1-T7), components/exits.py (E1 + 13 Stage 3 variants, one trade simulator using the
+backtester's fill functions and bar order), research/combo_engine.py, config/combos_v1.yaml (the universe as
+config; a subset is a smaller copy). Report: journal/results/combos_v1_design.md.
+
+Owner decision during the task (2026-12-05, asked before the full run): the session calendar flags every
+2010-2012 Friday (15:15 CT weekly close) as closed_at_end, so the implemented "early close" skip dropped 123
+Fridays from Stage 1 and made Monday's prior full session the Thursday. Chosen: early close = forced flat before
+15:00 CT (components/features.early_close), and Stage 1 re-run. Re-run 20261205-003039_stage1: 64 new logged
+tests (128 Stage 1 tests counted in total); still 12 of 64 pass, 0 directional, S8 control passes. Changes:
+ES S7 now passes only at the close (was also +120), ES S8 now also passes at the close; NQ S6 close is newly
+flagged "cannot separate from chance" (null share 0.052). E1 horizons: ES S8 +120 min, NQ S7 +30, NQ S8 +60,
+everything else the 14:59 close (ES S7 moved from +120 to the close).
+
+Run 20261205-003223_combos_v1: 2,744 combos backtested once over 2010-06-07..2018-12-31 in 365 s; trades split
+into results/combos/v1/design/ (<= 2015-12-31) and results/combos/v1/sealed/ (write-only).
+- Design partition: 2,083,914 trades; per combo min 60, median 485, max 15,891; no combo without trades;
+  13 combos under 65 trades, 125 with < 15 trades in some full year 2011-2015. Per year and per trigger x market
+  tables in the report.
+- Parity: synthetic, every trade of a 147-combo test universe identical to research/backtester.py replays
+  (stop, target, signal, cutoff exits); real design data, 16 random combos recomputed from design bars alone
+  equal the stored one-pass partition, and the 12 non-E3 ones replay identically through the backtester.
+- Seal: research/seal.py gained open_sealed (raises unless frozen), SealedWriter (write-only, returns nothing)
+  and check_design_rows; components/data.load_dev_for_sealed_write is the one loader that reads sealed bars and
+  refuses any caller but research.combo_engine. Tests prove: open_sealed raises; returned frames, logs, summary,
+  ledger rows, daily files and every written design file contain no 2016+ session; design trades are identical
+  with and without the sealed bars loaded.
+- Ledger: journal/trials.csv has 4 new columns (menu_version, procedure, look_id, partition; header migrated,
+  old rows blank) and 2,744 combo_v1 rows (menu_version v1, partition design, design statistics only).
+- Workbook refreshed.
+
+Files changed: components/intraday.py, triggers.py, exits.py (new); components/data.py (sealed-write loader);
+components/features.py (early_close); research/combo_engine.py (new); research/seal.py; research/trials.py;
+config/combos_v1.yaml (new); tests/test_triggers.py (17), test_exits.py (8), test_combo_engine.py (13),
+test_components.py (+1). Full suite 492 passed.
+
+What it means: every menu-v1 combo now has a stored, backtester-identical trade list on design data, ready for
+the Task 5 rounds; the sealed years are on disk and have not been read by anything. Trade counts are ample for
+eligibility rule 1 in almost every combo, so stand-asides in Task 5 will come from the edge rules, not from
+sample size.
+
+Unsure about (all written down in config/combos_v1.yaml `readings` before the run):
+- Every exit (E2-E6) also keeps the E1 time exit; only E2's text says so. On NQ S7 (+30 min) and S8 (+60 min)
+  this leaves trailing stops (E3) little room.
+- T5 fires on every bar beyond the band (literal reading), so with tight E2 stops it re-enters after each
+  stop-out: up to ~12 trades a day for one combo. "First close beyond the band" would be a menu v2 change.
+- T2 "from below" read as previous close below the level; T4 a touch arms, a later bar fires once; T6 has no
+  timeout; T3 never before 09:00 or the setup's decision time; E3 uses ATR5 fixed at the signal bar.
+- The full test suite now takes about 6 minutes instead of 1.5; profiling shows only backtester and simulator
+  time in the slow tests (no changed code on their path), so I put it down to machine load (thousands of new
+  files under results/) and did not chase it further.

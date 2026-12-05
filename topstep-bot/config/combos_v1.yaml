@@ -1,0 +1,76 @@
+# Combo universe of menu v1 (journal/research/setup-trigger-exit-menu.md, and
+# section 4.1 of journal/research/adaptive-procedure-and-menu-versions.md).
+# research/combo_engine.py builds every combo listed here; a subset is a
+# smaller copy of this file (fewer markets / setup_variants / triggers / exits).
+# Universe = 14 setup variants x 7 triggers x 14 exits x 2 markets = 2,744.
+
+menu_version: v1
+family: combo_v1                     # trial ledger family (journal/trials.csv)
+markets: [es, nq]
+contracts: {es: MES, nq: MNQ}        # 1 micro per trade
+period: {start: "2010-06-07", end: "2018-12-31"}   # one pass over development data
+design_end: "2015-12-31"             # design partition <= this date; sealed partition after it
+max_rth_gap_min: 15                  # implemented skip rule (menu section 3, Build chat note)
+disaster_stop_ticks: {es: 24, nq: 80}
+round_level_points: {es: 50, nq: 100}
+trigger_end_ct: "13:00"              # last signal bar starts 12:59; entry at the next open
+
+# 14 setup variants. reading +1 = trade the setup's sign (H+), -1 = the opposite
+# (H-); gates trade when the state is present (True); none = always.
+setup_variants:
+  - {name: S1+, setup: S1, reading: 1}
+  - {name: S1-, setup: S1, reading: -1}
+  - {name: S2+, setup: S2, reading: 1}
+  - {name: S2-, setup: S2, reading: -1}
+  - {name: S3+, setup: S3, reading: 1}
+  - {name: S3-, setup: S3, reading: -1}
+  - {name: S4+, setup: S4, reading: 1}
+  - {name: S4-, setup: S4, reading: -1}
+  - {name: S5+, setup: S5, reading: 1}
+  - {name: S5-, setup: S5, reading: -1}
+  - {name: S6, setup: S6, reading: gate}
+  - {name: S7, setup: S7, reading: gate}
+  - {name: S8, setup: S8, reading: gate}
+  - {name: none, setup: none, reading: none}
+
+# first signal-bar start per setup: its decision time (S1, S2 08:30; S3-S5
+# 10:00); 09:00 for gates decided at 08:30 and for no setup (procedures 4.1).
+# T3 additionally never before 09:00 (its own window, intersected).
+window_start_ct: {S1: "08:30", S2: "08:30", S3: "10:00", S4: "10:00", S5: "10:00",
+                  S6: "09:00", S7: "09:00", S8: "09:00", none: "09:00"}
+
+# E1 time exit: the SHORTEST Stage 1 horizon that passed for the setup x market
+# (run 20261205-003039_stage1, the re-run under the corrected early-close rule,
+# owner decision 2026-12-05; results/stage1/.../tests.csv); null = the 14:59
+# close (no pass: S1-S5 and no setup). Minutes after the entry.
+stage1_run: 20261205-003039_stage1
+e1_horizon_min:
+  es: {S6: null, S7: null, S8: 120}
+  nq: {S6: null, S7: 30, S8: 60}
+
+triggers: [T1, T2, T3, T4, T5, T6, T7]
+exits: [E1, E2_m1_r1.5, E2_m1_r2, E2_m1.5_r1.5, E2_m1.5_r2, E2_m2_r1.5, E2_m2_r2,
+        E3_m2, E3_m3, E3_m4, E4, E5, E6_30, E6_60]
+
+# Readings of the menu text where it leaves a choice (owner-approved a-e on
+# 2026-12-04; the rest written down here before any combo was run):
+readings:
+  a: "E1 horizon = shortest Stage 1 horizon that passed for setup x market, else the 14:59 close"
+  b: "a level is used up for the session only by a TRADED event (T1, T2, T7)"
+  c: "windows as window_start_ct; signal bars up to 12:59; T3 09:00-12:59 intersected with the setup window"
+  d: "ATR5 = 14 completed clock-aligned 5-minute bars (may reach into the overnight bars); round levels on raw prices"
+  e: "T7 follows any T1-type break, traded or not"
+  sessions: "trade only sessions that are not excluded, not an early close (forced flat before 15:00 CT; owner 2026-12-05: 2010-2012 Friday 15:15 closes are full sessions), and have no run of missing RTH minutes > 15"
+  T1: "long when previous close <= level and close >= level + 2 ticks"
+  T2: "short when previous close < level, high >= level - 2 ticks, close <= level - 4 ticks (approach from below)"
+  T3: "C20 over the 20 bars before the signal bar; median at the same clock minute over the previous 20 sessions (>= 15 with that bar); every qualifying bar is an event"
+  T4: "a touch bar arms; a later bar fires once (close > VWAP and > previous high, VWAP > VWAP 10 bars ago)"
+  T5: "every bar closing beyond VWAP +- 2 sd_V after >= 20 RTH bars is an event"
+  T6: "impulse/pullback state machine over the whole session (no timeout); events only in the window"
+  exits_all: "every exit also has the E1 time exit and the disaster stop (where its own stop is wider or absent)"
+  E2: "stop = round(m x ATR5) ticks (min 1, capped at the disaster stop), target = round(r x stop)"
+  E3: "trailing distance round(m x ATR5) ticks with ATR5 fixed at the signal bar; stop updated at each bar close"
+  E5: "nearest level of L (round levels: next multiple) beyond the fill, minus 1 tick, at least 1 tick away, if within ADR20"
+  E6: "checked once, at the first bar close >= M minutes after the entry; excursion from bar highs/lows"
+  costs: "trade played at 1 tick slippage per side; the 2-tick cost re-costs the same trade"
+  no_atr: "E2, E3 and E6 make no trade when ATR5 is unknown at the signal bar"

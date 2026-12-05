@@ -57,6 +57,43 @@ def check_bars(bars: pd.DataFrame, path: Path | None = None) -> None:
         raise SealError(_msg(s, f"loaded data (session {bad.min().date()})"))
 
 
+def open_sealed(file: Path, path: Path | None = None) -> pd.DataFrame:
+    """Read a file of the SEALED trade partition (results/combos/<menu>/sealed/).
+    Raises SealError while the seal is in force: nothing may read, summarise,
+    plot or print the sealed partition until the owner sets frozen: true."""
+    s = load_seal(path)
+    if not s["frozen"]:
+        raise SealError(_msg(s, f"the sealed trade partition ({Path(file).name})"))
+    return pd.read_parquet(file)
+
+
+class SealedWriter:
+    """Write-only sink for the sealed trade partition. write() checks that
+    every row is a sealed session, writes the parquet file and returns
+    nothing: no counts, no statistics, no log line."""
+
+    def __init__(self, file: Path, path: Path | None = None):
+        self.file = Path(file)
+        self._path = path
+
+    def write(self, rows: pd.DataFrame) -> None:
+        s = load_seal(self._path)
+        d = pd.to_datetime(rows["session_date"]) if len(rows) else pd.Series([], dtype="datetime64[ns]")
+        if len(rows) and (d < s["start"]).any():
+            raise ValueError("SealedWriter: a row before the seal start would land in the sealed partition")
+        self.file.parent.mkdir(parents=True, exist_ok=True)
+        rows.to_parquet(self.file, index=False)
+        return None
+
+
+def check_design_rows(rows: pd.DataFrame, path: Path | None = None) -> None:
+    """A design-partition frame must hold no session on or after the seal start
+    (whatever the frozen flag says: the partitions are fixed by date)."""
+    s = load_seal(path)
+    if len(rows) and (pd.to_datetime(rows["session_date"]) >= s["start"]).any():
+        raise SealError(_msg(s, "a design-partition frame"))
+
+
 def default_end(dev_end: str, path: Path | None = None) -> str:
     """The latest end a research run may use by default: the day before the
     seal while it is in force, else the development end."""
