@@ -68,20 +68,28 @@ def run_null(U: pr.Universe, cfg: dict, mode: str, n: int | None = None, seed: i
     n = nc["shuffles"] if n is None else n
     seed = nc["seed"] if seed is None else seed
     n_perm = cfg["design_screen"]["permutations_null"] if n_perm is None else n_perm
-    rng = np.random.default_rng([seed, MODES.index(mode)])
     rows = []
     for k in range(n):
-        v = block_view(U.D, rng, nc["mean_block_days"], flip=(mode == "shuffle_flip"))
-        r = pr.run_rounds(U, v, cfg, n_perm=n_perm, seed=seed + k, detail=False)
-        row = {"mode": mode, "draw": k, "rho": r["persistence"]["rho"], "p": r["persistence"]["p"]}
-        for p, o in r["procedures"].items():
-            row.update({f"{p}_pass": o["pass"], f"{p}_net1": o["net1"], f"{p}_net2": o["net2"],
-                        f"{p}_trades": o["n_trades"],
-                        f"{p}_stand_aside": sum(rd["stand_aside"] for rd in o["rounds"].values())})
-        rows.append(row)
+        rows.append(null_draw(U, cfg, mode, k, seed, n_perm))
         if log and (k + 1) % 25 == 0:
             log(f"{mode}: {k + 1}/{n}")
     return pd.DataFrame(rows)
+
+
+def null_draw(U: pr.Universe, cfg: dict, mode: str, k: int, seed: int, n_perm: int) -> dict:
+    """One null draw; its view depends only on (seed, mode, k), so draws can
+    run in any order or in parallel. PE v2's Spearman is recorded (no
+    permutations inside a draw: it is judged against the draws themselves)."""
+    rng = np.random.default_rng([seed, MODES.index(mode), k])
+    v = block_view(U.D, rng, cfg["proc_null"]["mean_block_days"], flip=(mode == "shuffle_flip"))
+    r = pr.run_rounds(U, v, cfg, n_perm=n_perm, seed=seed + k, detail=False, pe2_perm=0)
+    row = {"mode": mode, "draw": k, "rho": r["persistence"]["rho"], "p": r["persistence"]["p"],
+           "rho_v2": r["pe_v2"]["rho"] if r.get("pe_v2") else float("nan")}
+    for p, o in r["procedures"].items():
+        row.update({f"{p}_pass": o["pass"], f"{p}_oos_ok": o["oos_ok"], f"{p}_net1": o["net1"],
+                    f"{p}_net2": o["net2"], f"{p}_trades": o["n_trades"],
+                    f"{p}_stand_aside": sum(rd["stand_aside"] for rd in o["rounds"].values())})
+    return row
 
 
 def rates(df: pd.DataFrame) -> dict:
@@ -90,21 +98,50 @@ def rates(df: pd.DataFrame) -> dict:
 
 # ---------------------------------------------------------------- synthetic universe
 
+def pe_v2_null(U: pr.Universe, cfg: dict, n: int, seed: int, mode: str = "shuffle_flip") -> np.ndarray:
+    """PE v2 Spearman under n null views (no procedure run, no permutations)."""
+    mb = cfg["proc_null"]["mean_block_days"]
+    out = []
+    for k in range(n):
+        rng = np.random.default_rng([seed, MODES.index(mode), k])
+        out.append(pr.pe_v2(U, block_view(U.D, rng, mb, flip=(mode == "shuffle_flip")), cfg)["rho"])
+    return np.array(out)
+
+
+def pe_v2_verdict(rho: float, null_rho: np.ndarray, q: float = 90.0) -> dict:
+    """PE v2 passes when the real Spearman exceeds the q-th percentile of the
+    null (ii) Spearman distribution (strictly)."""
+    nr = null_rho[np.isfinite(null_rho)]
+    thr = float(np.percentile(nr, q)) if len(nr) else float("nan")
+    share = float(np.mean(nr >= rho)) if len(nr) and np.isfinite(rho) else float("nan")
+    return {"rho": float(rho), "threshold": thr, "q": q, "null_draws": int(len(nr)),
+            "null_share_ge": share, "pass": bool(np.isfinite(rho) and np.isfinite(thr) and rho > thr)}
+
+
 def synthetic_universe(seed: int, n_groups: int = 28, cells_per_group: int = 7, n_exits: int = 14,
                        start: str = "2010-06-07", end: str = "2015-12-31", rate=(0.25, 0.9),
                        group_rho: float = 0.6, exit_rho=(0.6, 0.95), edge_ticks: dict | None = None,
-                       persistent_cells=()) -> pr.Universe:
+                       persistent_cells=(), drift_pts_per_min: float = 0.0,
+                       long_cells=()) -> pr.Universe:
     """Noise combos with realistic correlation: a group (trigger) has event
     days and base outcomes; its cells (setup variants) take ~70% of the
     group's events with outcomes correlated `group_rho`; each cell's exits
     share the cell's outcome with correlation in `exit_rho`. Gross mean 0
     unless a cell is in `persistent_cells` (then mean edge_ticks[market] in
-    every year). Half the groups are ES, half NQ. Defaults: 28 x 7 x 14 = 2,744."""
+    every year). Half the groups are ES, half NQ. Defaults: 28 x 7 x 14 = 2,744.
+    Each trade has a side (the group event's direction; always long for cells in
+    `long_cells`) and a holding time; each market has a daily RTH move (390
+    minutes, noise with sd 15 / 40 points ES / NQ plus drift_pts_per_min x 390).
+    With a drift, every trade's gross also gets side x drift x holding minutes
+    (in $): market drift masquerading as edge."""
     rng = np.random.default_rng(seed)
     dates = np.arange(np.datetime64(start, "D"), np.datetime64(end, "D") + np.timedelta64(1, "D"))
     dates = dates[np.is_busday(dates)]
     D = len(dates)
-    rows, tr = [], {k: [] for k in ("combo", "day", "entry", "exit", "gross", "c1", "c2")}
+    rows, tr = [], {k: [] for k in ("combo", "day", "entry", "exit", "gross", "c1", "c2", "sh", "side")}
+    mrng = np.random.default_rng([seed, 99])
+    moves = {mk: mrng.normal(0, sd, D) + drift_pts_per_min * 390 for mk, sd in (("es", 15.0), ("nq", 40.0))}
+    minutes = {mk: np.full(D, 390.0) for mk in moves}
     cell_no = 0
     for g in range(n_groups):
         mk = "es" if g % 2 == 0 else "nq"
@@ -114,11 +151,13 @@ def synthetic_universe(seed: int, n_groups: int = 28, cells_per_group: int = 7, 
         gdays = np.flatnonzero(rng.random(D) < r)
         gout = rng.standard_t(4, len(gdays)) / np.sqrt(2.0)               # t4 scaled to sd 1
         gentry = rng.integers(930, 1200, len(gdays))
+        gside = rng.choice([-1.0, 1.0], len(gdays))
         for c in range(cells_per_group):
             take = rng.random(len(gdays)) < 0.7
             days, base = gdays[take], gout[take]
             cout = group_rho * base + np.sqrt(1 - group_rho ** 2) * rng.standard_t(4, len(days)) / np.sqrt(2.0)
             ent = gentry[take]
+            side = np.ones(len(days)) if cell_no in long_cells else gside[take]
             mu = 0.0
             if cell_no in persistent_cells:
                 mu = (edge_ticks or {}).get(mk, 0.0) * spec["tick_value"]
@@ -133,13 +172,16 @@ def synthetic_universe(seed: int, n_groups: int = 28, cells_per_group: int = 7, 
                 tr["day"].append(days)
                 tr["entry"].append(ent)
                 tr["exit"].append(ent + hold)
-                tr["gross"].append(x * sigma + mu)
+                tr["gross"].append(x * sigma + mu + side * drift_pts_per_min * hold * spec["tick_value"] / 0.25)
+                tr["sh"].append(side * hold)
+                tr["side"].append(side)
                 tr["c1"].append(np.full(len(days), spec["c1"]))
                 tr["c2"].append(np.full(len(days), spec["c2"]))
             cell_no += 1
     combos = pd.DataFrame(rows)
     tv = np.array([MARKET_SPEC[m]["tick_value"] for m in combos["market"]])
-    return pr.Universe(dates, combos, tv, **{k: np.concatenate(v) for k, v in tr.items()})
+    return pr.Universe(dates, combos, tv, **{k: np.concatenate(v) for k, v in tr.items()},
+                       moves=moves, minutes=minutes)
 
 
 # ---------------------------------------------------------------- sanity CLI

@@ -13,9 +13,11 @@ Per round (select on the training window, trade the next calendar year):
   training daily P&L correlates > 0.7 with one already chosen, then the chosen
   cells traded in the trade year at 1 micro, one position at a time
   (conflict rule in config/procedures.yaml), at 1 and 2 ticks per side.
-Persistence (PE / CHECKPOINT C1): across all cells meeting rule 1, pooled over
-the rounds, Spearman of training Sharpe vs next-year Sharpe (each cell at its
-best rule-1 exit), one-sided permutation p (shuffling within rounds).
+Persistence as first registered (PE v1, reported only): across all cells
+meeting rule 1, pooled over the rounds, Spearman of training vs next-year NET
+Sharpe (each cell at its best rule-1 exit), one-sided permutation p. It
+measures cost drag (Task 3 result). PE v2 (pe_v2 below) replaces it for
+CHECKPOINT C1 (owner decision 2026-12-04). P1/P1b SELECTION is unchanged.
 
 Money is $ at 1 micro. gross = P&L before costs; c1 / c2 = the trade's total
 costs at 1 / 2 ticks slippage per side plus fees, so net = gross - c.
@@ -33,6 +35,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config" / "procedures.yaml"
 PROCEDURES = ("P1", "P1b")
+TICK = 0.25
 
 
 def load_config(path: Path | None = None) -> dict:
@@ -57,6 +60,10 @@ class Universe:
     gross: np.ndarray                 # (n,) $
     c1: np.ndarray                    # (n,) $
     c2: np.ndarray                    # (n,) $
+    sh: np.ndarray | None = None      # (n,) side x holding minutes (PE v2 drift term)
+    side: np.ndarray | None = None    # (n,) +1 long / -1 short (reporting)
+    moves: dict | None = None         # market -> (D,) RTH move in points per calendar slot
+    minutes: dict | None = None       # market -> (D,) RTH minutes behind that move (0: no session)
     _agg: dict = field(default=None, repr=False)
 
     def __post_init__(self):
@@ -65,8 +72,12 @@ class Universe:
             raise ValueError("dates must be strictly increasing")
         self.combos = self.combos.reset_index(drop=True)
         self.tick_value = np.asarray(self.tick_value, dtype=float)
+        if self.sh is None:
+            self.sh = np.zeros(len(self.combo))
+        if self.side is None:
+            self.side = np.zeros(len(self.combo))
         o = np.lexsort((self.entry, self.day, self.combo))
-        for k in ("combo", "day", "entry", "exit", "gross", "c1", "c2"):
+        for k in ("combo", "day", "entry", "exit", "gross", "c1", "c2", "sh", "side"):
             setattr(self, k, np.asarray(getattr(self, k))[o])
         self.combo = self.combo.astype(np.int64)
         self.day = self.day.astype(np.int64)
@@ -93,6 +104,8 @@ class Universe:
             self._agg = {"n": s(), "g": s(self.gross), "c1": s(self.c1), "c2": s(self.c2),
                          "g2": s(self.gross ** 2), "gc1": s(self.gross * self.c1),
                          "c1sq": s(self.c1 ** 2)}
+            pv = (self.tick_value / TICK)[self.combo]           # $ per point at 1 micro
+            self._agg["shpv"] = s(self.sh * pv)
         return self._agg
 
     def trades_of(self, c: int, slots: np.ndarray, view: "View") -> dict:
@@ -105,13 +118,13 @@ class Universe:
         cnt = hi - lo
         if cnt.sum() == 0:
             z = np.zeros(0)
-            return {"slot": z.astype(int), "entry": z, "exit": z, "net1": z, "net2": z, "gross": z}
+            return {"slot": z.astype(int), "entry": z, "exit": z, "net1": z, "net2": z, "gross": z, "side": z}
         rep = np.repeat(np.arange(len(slots)), cnt)
         idx = np.repeat(lo - np.cumsum(np.r_[0, cnt[:-1]]), cnt) + np.arange(cnt.sum())
         sg = view.sign[slots][rep]
         g = self.gross[idx] * sg
         return {"slot": slots[rep], "entry": self.entry[idx], "exit": self.exit[idx],
-                "gross": g, "net1": g - self.c1[idx], "net2": g - self.c2[idx]}
+                "gross": g, "net1": g - self.c1[idx], "net2": g - self.c2[idx], "side": self.side[idx]}
 
 
 @dataclass
@@ -204,10 +217,7 @@ def round_stats(R: Realised, slots: np.ndarray, rname: str, cfg: dict) -> dict:
         var = np.where(n > 1, (R.ss1[:, slots].sum(axis=1) - n * mean ** 2) / (n - 1), 0.0)
         t = np.where((n > 1) & (var > 0), mean / np.sqrt(np.maximum(var, 1e-300) / n), 0.0)
         gross_ticks = np.where(n > 0, s_gross / n / U.tick_value, 0.0)
-    # rule 1
-    need_y = np.array([cm["rule1_min_partial_2010"] if y == 2010 else cm["rule1_min_per_full_year"]
-                       for y in uy])
-    r1 = (n >= cm["rule1_min_trades"][rname]) & (n_y >= need_y[None, :]).all(axis=1)
+    r1 = rule1(n, n_y, uy, rname, cfg)
     # rule 5
     pos_years = (y_net > 0).sum(axis=1)
     best = y_net.max(axis=1)
@@ -216,6 +226,79 @@ def round_stats(R: Realised, slots: np.ndarray, rname: str, cfg: dict) -> dict:
     return {"n": n, "t": t, "gross_ticks": gross_ticks, "net1": s_net1, "net2": s_net2,
             "r1": r1, "r3": (s_net1 > 0) & (s_net2 > 0), "r5": r5,
             "sharpe": sharpe_rows(net1, cm["sharpe_periods"])}
+
+
+def rule1(n: np.ndarray, n_y: np.ndarray, uy: np.ndarray, rname: str, cfg: dict) -> np.ndarray:
+    """Eligibility rule 1: total trades and trades in each (full / 2010) year."""
+    cm = cfg["common"]
+    need_y = np.array([cm["rule1_min_partial_2010"] if y == 2010 else cm["rule1_min_per_full_year"]
+                       for y in uy])
+    return (n >= cm["rule1_min_trades"][rname]) & (n_y >= need_y[None, :]).all(axis=1)
+
+
+# ---------------------------------------------------------------- PE v2
+
+def pe_v2(U: Universe, view: View, cfg: dict, rounds=("R1", "R2", "R3"), n_perm: int = 0,
+          seed: int = 1) -> dict:
+    """PE v2 (owner decision 2026-12-04, Task 3 review): persistence of skill,
+    not of cost drag or market drift.
+    Score per cell and window = annualised Sharpe of the cell's daily sums of
+    DRIFT-ADJUSTED GROSS P&L: per trade gross - side x mu x holding minutes x $
+    per point, mu = the market's mean RTH move per minute over that window
+    (training window or trade year, all sessions in it). Costs are not in the
+    score. Pool: cells meeting eligibility rule 1 in the training window, each
+    at its exit with the highest training score (ties: lower combo number).
+    Statistic: pooled Spearman of training vs next-year score; the plain
+    within-round permutation p is reported (n_perm > 0). Significance against
+    null (ii) is judged by the caller (90th percentile of null rho).
+    Under a view the market moves follow the same mapping and signs as the
+    gross P&L, so the drift term stays consistent with the flipped P&L."""
+    if U.moves is None or U.minutes is None:
+        raise ValueError("PE v2 needs market moves (Universe.moves / minutes)")
+    a = U.agg()
+    m, sg = view.mapping, view.sign
+    mk = U.combos["market"].to_numpy()
+    G = a["g"][:, m] * sg                       # viewed once; windows are contiguous slices
+    SH = a["shpv"][:, m]
+    NN = a["n"][:, m]
+    mv = {k: sg * U.moves[k][m] for k in np.unique(mk)}
+    mn = {k: U.minutes[k][m] for k in np.unique(mk)}
+    tr_all, nx_all, sizes = [], [], []
+
+    def score(slots):
+        sl = slice(slots[0], slots[-1] + 1) if len(slots) and slots[-1] - slots[0] + 1 == len(slots) else slots
+        mu = np.zeros(U.C)
+        for k in mv:
+            mins = mn[k][sl].sum()
+            mu[mk == k] = mv[k][sl].sum() / mins if mins > 0 else 0.0
+        adj = G[:, sl] - mu[:, None] * SH[:, sl]
+        return sharpe_rows(adj, cfg["common"]["sharpe_periods"])
+
+    for rn in rounds:
+        rc = cfg["rounds"][rn]
+        if rc.get("use") != "design" and not cfg.get("_allow_sealed_rounds"):
+            raise RuntimeError(f"{rn} trades a sealed year; only design rounds may run")
+        tr = _slots(U, rc["train_start"], rc["train_end"])
+        ty = _slots(U, f"{rc['trade_year']}-01-01", f"{rc['trade_year']}-12-31")
+        yrs = U.years[tr]
+        uy = np.unique(yrs)
+        Y = (yrs[:, None] == uy[None, :]).astype(float)
+        nn = NN[:, tr]
+        r1 = rule1(nn.sum(axis=1), nn @ Y, uy, rn, cfg)
+        s_tr = score(tr)
+        best = _best_per_cell(U.combos, r1, s_tr, -np.arange(U.C, dtype=float))
+        if len(best):
+            c = best["combo"].to_numpy()
+            tr_all.append(best["sharpe"].to_numpy())
+            nx_all.append(score(ty)[c])
+            sizes.append(len(c))
+    if n_perm > 0:
+        res = persistence(tr_all, nx_all, n_perm, seed)
+    else:
+        res = persistence(tr_all, nx_all, 0, seed)
+        res["p"] = float("nan")
+    res["pool_sizes"] = sizes
+    return res
 
 
 def drop_best_net(net: np.ndarray, share: float) -> float:
@@ -283,7 +366,7 @@ def trade_year(R: Realised, slots: np.ndarray, chosen: list) -> dict:
 
 def run_rounds(U: Universe, view: View, cfg: dict, rounds=("R1", "R2", "R3"),
                procedures=PROCEDURES, n_perm: int | None = None, seed: int | None = None,
-               detail: bool = True) -> dict:
+               detail: bool = True, pe2_perm: int | None = None) -> dict:
     """Run the procedures over the rounds on one view. Returns per procedure the
     rounds' selections and the concatenated out-of-sample stream, the shared
     persistence result, and the design-screen verdict per procedure."""
@@ -331,6 +414,8 @@ def run_rounds(U: Universe, view: View, cfg: dict, rounds=("R1", "R2", "R3"),
                 rd["trades"] = ty["trades"]
             o["rounds"][rn] = rd
     pers = persistence(pers_tr, pers_nx, n_perm, seed)
+    pe2 = (pe_v2(U, view, cfg, rounds, n_perm if pe2_perm is None else pe2_perm, seed)
+           if U.moves is not None else None)
     for p in procedures:
         o = out[p]
         d1 = np.concatenate(o["daily1"]) if o["daily1"] else np.zeros(0)
@@ -340,5 +425,5 @@ def run_rounds(U: Universe, view: View, cfg: dict, rounds=("R1", "R2", "R3"),
         o["oos_ok"] = o["net1"] > 0 and o["net2"] > 0
         o["pass"] = bool(o["oos_ok"] and pers["rho"] > ds["persistence_min_spearman"]
                          and pers["p"] < ds["persistence_max_p"])
-    return {"procedures": out, "persistence": pers,
+    return {"procedures": out, "persistence": pers, "pe_v2": pe2,
             "persistence_pool": {"train": pers_tr, "next": pers_nx}}

@@ -111,6 +111,30 @@ def effective_n(series: dict, rho: float = 0.5, min_overlap: int = 60) -> dict:
             "n_with_series": len(have), "labels": labels}
 
 
+def effective_n_dense(matrix, rho: float = 0.5) -> dict:
+    """effective_n for a T x N matrix of daily series on ONE common calendar
+    (no missing values; 0 on no-trade days): the same correlation distance,
+    average linkage and cut, with numpy's correlation instead of pandas'
+    pairwise-complete one (equal when nothing is missing). Constant columns
+    are treated as uncorrelated (their own cluster), as in effective_n."""
+    M = np.asarray(matrix, dtype=float)
+    N = M.shape[1]
+    if N == 1:
+        return {"n_raw": 1, "n_eff": 1, "labels": np.array([1])}
+    sd = M.std(axis=0)
+    keep = sd > 0
+    c = np.zeros((N, N))
+    if keep.sum() >= 2:
+        c[np.ix_(keep, keep)] = np.corrcoef(M[:, keep], rowvar=False)
+    np.fill_diagonal(c, 1.0)
+    dist = np.clip(1.0 - c, 0.0, 2.0)
+    dist = (dist + dist.T) / 2
+    np.fill_diagonal(dist, 0.0)
+    z = linkage(squareform(dist, checks=False), method="average")
+    lab = fcluster(z, t=1.0 - rho, criterion="distance")
+    return {"n_raw": N, "n_eff": int(len(set(lab.tolist()))), "labels": lab}
+
+
 # ---------------------------------------------------------------- PBO (CSCV)
 
 def pbo(matrix, blocks: int = 16) -> dict:

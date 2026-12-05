@@ -287,8 +287,39 @@ def log_trials(ledger: trials.Ledger, cdf: pd.DataFrame, design: pd.DataFrame, c
 
 # ---------------------------------------------------------------- design universe (Task 5)
 
+RTH_MINUTES = 390          # 08:30 open to the 14:59 bar's close
+
+
+def market_moves(table: pd.DataFrame) -> pd.DataFrame:
+    """Per session: RTH move in points (14:59 close - 08:30 open, raw prices of
+    one contract) and its minutes (0 when either bar is missing or the session
+    is excluded). Used by PE v2's drift term."""
+    ok = (~table["excluded"].astype(bool)) & np.isfinite(table["rth_close"]) & np.isfinite(table["open_0830"])
+    return pd.DataFrame({"session_date": table["session_date"],
+                         "move": np.where(ok, table["rth_close"] - table["open_0830"], 0.0),
+                         "minutes": np.where(ok, RTH_MINUTES, 0)})
+
+
+def write_market_moves(cfg: dict | None = None, menu: str = "v1", out_root: Path | None = None,
+                       loader=None) -> Path:
+    """Design-period market moves for every market (components.data.load: the
+    seal applies) -> results/combos/<menu>/design/market_moves.parquet."""
+    cfg = cfg or load_cfg()
+    parts = []
+    for m in cfg["markets"]:
+        bars, sess = data.load(m, cfg["period"]["start"], cfg["design_end"], loader=loader)
+        parts.append(market_moves(features.build(bars, sess, with_sigma=False)).assign(market=m))
+    df = pd.concat(parts, ignore_index=True)
+    seal.check_design_rows(df)
+    p = (out_root or OUT) / menu / "design" / "market_moves.parquet"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(p, index=False)
+    return p
+
+
 def load_design_universe(menu: str = "v1", out_root: Path | None = None) -> pr.Universe:
-    """procedure.Universe over the design partition only (both markets)."""
+    """procedure.Universe over the design partition only (both markets), with
+    each trade's side x holding minutes and the market moves (if written)."""
     root = (out_root or OUT) / menu
     ddir = root / "design"
     cdf = pd.read_csv(root / "combos.csv")
@@ -300,9 +331,24 @@ def load_design_universe(menu: str = "v1", out_root: Path | None = None) -> pr.U
     dates = np.array(sorted(set(pd.to_datetime(cal["session_date"]).to_numpy().astype("datetime64[D]"))))
     day = np.searchsorted(dates, pd.to_datetime(tr["session_date"]).to_numpy().astype("datetime64[D]"))
     tv = np.where(cdf["market"] == "es", 1.25, 0.5)
+    moves = minutes = None
+    mp = ddir / "market_moves.parquet"
+    if mp.exists():
+        mm = pd.read_parquet(mp)
+        seal.check_design_rows(mm)
+        moves, minutes = {}, {}
+        for m, g in mm.groupby("market"):
+            d = pd.to_datetime(g["session_date"]).to_numpy().astype("datetime64[D]")
+            i = np.searchsorted(dates, d)
+            ok = (i < len(dates)) & (dates[np.minimum(i, len(dates) - 1)] == d)
+            moves[m], minutes[m] = np.zeros(len(dates)), np.zeros(len(dates))
+            moves[m][i[ok]] = g["move"].to_numpy(float)[ok]
+            minutes[m][i[ok]] = g["minutes"].to_numpy(float)[ok]
+    sh = tr["side"].to_numpy(float) * (tr["exit"].to_numpy(float) - tr["entry"].to_numpy(float))
     return pr.Universe(dates, cdf[["combo_id", "cell", "exit", "market"]], tv,
                        tr["combo"].to_numpy(), day, tr["entry"].to_numpy(), tr["exit"].to_numpy(),
-                       tr["gross"].to_numpy(float), tr["c1"].to_numpy(float), tr["c2"].to_numpy(float))
+                       tr["gross"].to_numpy(float), tr["c1"].to_numpy(float), tr["c2"].to_numpy(float),
+                       sh=sh, side=tr["side"].to_numpy(float), moves=moves, minutes=minutes)
 
 
 class _Replay:
