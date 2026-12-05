@@ -67,3 +67,25 @@ def test_full_request_list():
     assert {r["symbols"] for r in reqs[:-1]} == {f"{x}.FUT" for x in cq.ROOTS}
     assert reqs[-1]["schema"] == "mbp-1"
     assert all(r["end"] in ("2018-12-31", cq.LATEST) for r in reqs[:-1])   # never an open end
+
+
+def test_stype_in_allow_list():
+    url = cq.build_url("metadata.get_cost", {**cq.PROBE, "symbols": "ZN.v.0", "stype_in": "continuous"})
+    assert urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["stype_in"] == ["continuous"]
+    with pytest.raises(cq.NotAllowed):
+        cq.build_url("metadata.get_cost", {**cq.PROBE, "stype_in": "raw_symbol"})
+
+
+def test_market_request_list():
+    reqs = cq.market_requests()
+    assert [r["symbols"] for r in reqs[:3]] == ["ZN.FUT", "ZN.v.0", "ZN.v.1"] and len(reqs) == 12
+    assert [r["stype_in"] for r in reqs[:3]] == ["parent", "continuous", "continuous"]
+    assert all((r["start"], r["end"]) == ("2010-06-06", cq.LATEST) for r in reqs)
+
+
+def test_markets_needs_owner_confirmation(monkeypatch):
+    monkeypatch.setattr(cq, "api_key", lambda: KEY)
+    seen = []
+    with pytest.raises(SystemExit):
+        cq.main(["markets"], opener=fake_opener(seen))
+    assert seen == []

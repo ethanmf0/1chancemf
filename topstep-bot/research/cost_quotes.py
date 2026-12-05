@@ -16,6 +16,9 @@ Usage:
       the owner checks the Databento portal usage page shows no charge.
   python -m research.cost_quotes all --owner-confirmed-free
       The full quote table (only after the owner confirms the probe was free).
+  python -m research.cost_quotes markets --owner-confirmed-free
+      Limit round, Task 2: ZN, 6E, GC, CL as parent, volume-ranked continuous
+      v.0 and v.1, full window.
 """
 from __future__ import annotations
 
@@ -34,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://hist.databento.com/v0/"
 ALLOWED = ("metadata.get_cost", "metadata.get_billable_size")
 DATASET = "GLBX.MDP3"
+STYPES = ("parent", "continuous")
 OUT = ROOT / "results" / "cost_quotes"
 
 PROBE = {"symbols": "ES.FUT", "schema": "ohlcv-1m", "start": "2018-06-01", "end": "2018-06-02"}
@@ -43,6 +47,7 @@ ROOTS = ("RTY", "YM", "6E", "ZN", "CL", "GC")
 # end is NOT "latest": Databento then quotes only a short window from start.
 LATEST = "2026-11-28"
 WINDOWS = (("2010-06-06", "2018-12-31"), ("2010-06-06", LATEST))
+MARKET_ROOTS = ("ZN", "6E", "GC", "CL")
 MBP_SAMPLE = {"symbols": "ES.FUT", "schema": "mbp-1", "start": "2018-06-01", "end": "2018-07-01"}
 
 
@@ -66,6 +71,8 @@ def build_url(endpoint: str, params: dict) -> str:
     if endpoint not in ALLOWED:
         raise NotAllowed(f"{endpoint} is not a free metadata quote endpoint")
     q = {"dataset": DATASET, "stype_in": "parent", **{k: v for k, v in params.items() if v is not None}}
+    if q["stype_in"] not in STYPES:
+        raise NotAllowed(f"stype_in {q['stype_in']!r} is not one of {STYPES}")
     return BASE + endpoint + "?" + urllib.parse.urlencode(q)
 
 
@@ -98,6 +105,15 @@ def full_requests() -> list:
     return reqs + [dict(MBP_SAMPLE)]
 
 
+def market_requests() -> list:
+    start, end = WINDOWS[1]
+    reqs = []
+    for r in MARKET_ROOTS:
+        for sym, stype in ((f"{r}.FUT", "parent"), (f"{r}.v.0", "continuous"), (f"{r}.v.1", "continuous")):
+            reqs.append({"symbols": sym, "stype_in": stype, "schema": "ohlcv-1m", "start": start, "end": end})
+    return reqs
+
+
 def save(rows: list, tag: str) -> Path:
     OUT.mkdir(parents=True, exist_ok=True)
     p = OUT / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}_{tag}.json"
@@ -107,7 +123,7 @@ def save(rows: list, tag: str) -> Path:
 
 def main(argv=None, opener=urllib.request.urlopen) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("mode", choices=["probe", "all"])
+    ap.add_argument("mode", choices=["probe", "all", "markets"])
     ap.add_argument("--owner-confirmed-free", action="store_true")
     a = ap.parse_args(argv)
     key = api_key()
@@ -117,7 +133,8 @@ def main(argv=None, opener=urllib.request.urlopen) -> int:
         if not a.owner_confirmed_free:
             raise SystemExit("refused: run 'probe' first and have the owner confirm on the Databento "
                              "portal that it was not charged, then pass --owner-confirmed-free")
-        rows = [quote(r, key, opener) for r in full_requests()]
+        reqs = full_requests() if a.mode == "all" else market_requests()
+        rows = [quote(r, key, opener) for r in reqs]
     for r in rows:
         print(json.dumps(r))
     print(f"saved: {save(rows, a.mode)}")

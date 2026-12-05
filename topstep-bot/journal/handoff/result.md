@@ -40,3 +40,19 @@ trades only.
 ### Note for Task 5
 Stored combo trades have no entry-type column; c1/c2 already carry the right costs. Any code that rebuilds
 costs from the exit reason alone must be checked before T2L/T5L results are used.
+
+## Task 2: data quotes and purchase proposal (done 2026-12-05, nothing bought)
+
+Changed: research/cost_quotes.py (mode `markets`; `stype_in` allow-list parent | continuous; the endpoint
+allow-list is unchanged), tests/test_cost_quotes.py (3 tests added; file: 10 passed),
+journal/results/data_purchase_proposal.md (new).
+
+Calls: 24 free metadata quotes (results/cost_quotes/20261205-164150_markets.json). No data endpoint called.
+Result: v.0 + v.1 is cheaper than parent for all four markets. ZN $22.80, 6E $24.60, GC $30.04, CL $38.28.
+Proposal: ZN + 6E v.0 + v.1, full window, $47.40 (credit about $66, owner's figure, not checked). No three
+markets fit.
+Not verified: that v.0 + v.1 holds both contracts at every roll; raw-symbol mapping for continuous downloads.
+Both are Task 3 checks.
+No strategy results written: workbook not refreshed.
+
+STOP: waiting for the owner's written approval of an exact list and total.
