@@ -93,3 +93,75 @@ B. 6E roll gap (see the inspection report, point 1). Proposed: for ZN and 6E use
 Until A is decided the combo engine does not run on zn or 6e (no round-level setting for them in
 config/combos_v1.yaml).
 
+
+## Check C: one-minute moves in the processed front month (2026-12-05) - STOP, Task 4 not started
+
+Design period only (2010-06-07..2015-12-31, loaded through components/data.load). No data changed, no file
+written except this one, no strategy run, workbook not refreshed.
+
+### Counts (close to close, consecutive bars of the same contract)
+
+| | bars | over 0.5% | over 1% | over 0.5% / 1%, bars at most 5 min apart |
+|---|---|---|---|---|
+| 6E | 1,883,747 | 4,044 | 884 | 3,995 / 874 |
+| ZN | 1,717,704 | 24 | 2 | 20 / 1 |
+
+6E also has 20,087 bars whose high or low is more than 0.5% beyond both neighbouring closes (4,894 over 1%).
+ZN has 1 (0 over 1%).
+
+### 10 largest 6E moves (bar start, Chicago time)
+
+| Date | Time | Move |
+|---|---|---|
+| 2015-08-24 | 15:57 | +2.307% |
+| 2015-06-02 | 12:20 | +2.250% |
+| 2015-08-24 | 15:56 | -2.238% |
+| 2015-06-02 | 12:19 | -2.218% |
+| 2011-10-31 | 15:42 | +2.211% |
+| 2011-10-27 | 12:15 | -2.156% |
+| 2011-10-31 | 15:43 | -2.149% |
+| 2011-10-27 | 12:16 | +2.145% |
+| 2011-10-27 | 15:02 | +2.095% |
+| 2011-10-27 | 15:01 | -2.059% |
+
+All ten are jumps to a far price and straight back (or the return leg of one).
+
+### Verdict: 6E front month is NOT clean; ZN is
+- 6E: thousands of off-market prints in the front month itself. Of 18,991 bars more than 0.5% outside the
+  surrounding price level (and with a prior-session reference), 17,644 (93%) have the off price within 0.05% of
+  the previous session's 13:59 CT close. In sessions with 10 or more such bars, the median session has all of
+  them at one single price. Inference, not verified: trades booked at or near the prior settlement (for example
+  calendar-spread legs). They cluster around the quarterly rolls: of bars flagged at 0.2% (below), 68% fall on
+  the 5th-20th of Mar/Jun/Sep/Dec, which hold 18% of all bars.
+- ZN: the large moves seen are mostly at 07:30 CT release times or the Sunday open. No filter proposed.
+
+### Proposed filter F6E (6E only; NOT applied; needs owner approval)
+1. Reference levels, per bar, within the same session and contract: P = median of all O, H, L, C values of the
+   up to 15 bars before; Q = the same for the up to 15 bars after; the bar itself excluded (if one side is
+   empty, use the other).
+2. Band = [min(P, Q) x 0.998, max(P, Q) x 1.002]. A real jump stays inside it because it spans both levels.
+3. Open or close outside the band: drop the bar (a missing minute; no price is made up).
+4. Otherwise a high outside the band becomes max(open, close); a low outside it becomes min(open, close).
+5. A session with more than 10% of its bars touched by 3 or 4 is marked excluded.
+6. Same rule, same constants, for 2016 onwards; report counts only.
+
+Effect on 6E design data (computed in memory):
+- 9,333 bars dropped (0.50%), 18,015 highs and 19,257 lows trimmed; 1,196 of 1,454 sessions touched.
+- Moves over 0.5% (bars at most 5 min apart): 3,995 -> 151 before rule 5, 23 after it. Over 1%: 874 -> 13 -> 0.
+- Rule 5 excludes 92 sessions (6.3% of design sessions).
+
+### Limits of the filter
+- Off prints closer than 0.2% (about 22 M6E ticks) to the market are NOT removed. How many remain is unknown.
+  At a 0.1% band 0.96% of bars are dropped against 0.50% at 0.2%, but that band also catches more real movement.
+  A false wick fills a resting limit order that could not have filled, then "reverts": this flatters exactly the
+  T2L/T5L fade triggers of Task 4.
+- The filter uses later bars. It is data cleaning, not a signal, but a live feed cannot be cleaned this way.
+- Trimming can remove a real extreme, which would hide a stop.
+- X = 0.2%, 15 bars and 10% were picked from the counts above (no P&L or strategy result was looked at).
+- The 6E ADR20 used for the Task 4 disaster stop is computed from highs and lows, so 6E constants must wait.
+
+### Decision needed (owner)
+- (a) Approve F6E as written, or
+- (b) park 6E and run Task 4 and D3 on ZN only (builder's recommendation: the remaining false fills in 6E cannot
+  be measured from one-minute bars), or
+- (c) another rule.

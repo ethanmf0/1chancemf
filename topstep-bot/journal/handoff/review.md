@@ -68,3 +68,20 @@ Answers:
 5. D3: one universe across all new markets.
 6. Data: yes, quote parent, v.0 and v.1, and propose v.0 + v.1 if cheaper. Still NO purchase until the owner approves the exact list and total.
 Model: Sonnet builds from this approved plan (owner's usage limit). Opus only if a task needs a new design decision; then stop and ask.
+
+---
+
+# Task 3 review (Build chat for the owner, 2026-12-05): purchase OK; decisions A and B
+
+Purchase: $53.52 billed, within the $56 cap, hashes checked. Owner to confirm the remaining credit on the portal.
+
+A. Research units: APPROVED, convert new-market prices once at load to research units = price / tradable tick x 0.25 (ZN tick 1/64; 6E -> M6E tick 0.0001), so engine, fill rules and ES/NQ stay untouched. Conditions:
+   - 6E has 0.00005 half-tick prices after 2015 (none in design). Round to the M6E grid at load: open and close to nearest, HIGH up (ceil), LOW down (floor) (keeps OHLC valid and is conservative for stops). Report how many bars were rounded per year, counts only (no prices) for 2016+.
+   - Log returns, VWAP, ADR and all ratios are scale-invariant; add a test that a sample of design trades gives identical $ P&L in quoted units and in research units, and a test that converting back reproduces the quoted prices on the grid.
+   - Round levels in research units: 6E 0.0050 -> 12.5, ZN 1.0 point -> 16.0 (64 x 0.25). Write them into config/combos_v2.yaml with the conversion shown.
+   - Reports show prices in quoted units (convert back) where a price is printed.
+B. Roll gap for ZN and 6E: APPROVED, median of (new - old) over the last 60 common minutes of the decision session; ES/NQ unchanged.
+
+C. NEW, check before Task 4: the raw 6E file has 3,937 one-minute moves over 1% (ZN: 1). Report the count of one-minute moves over 0.5% and 1% in the PROCESSED 6E front month for the design period only (2010-06-07..2015-12-31), with the 10 largest (date, time, size; design dates only). If more than a handful are off-market prints in the front month, STOP and propose ONE pre-stated bad-print filter (e.g. a bar whose high or low is more than X from both neighbouring closes is clipped) for owner approval. Do not change data before that approval. If the front month is clean (spikes are only in back months/spreads), say so and continue.
+
+Then continue with Task 4 as planned (Sonnet).
