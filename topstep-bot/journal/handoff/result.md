@@ -28,6 +28,8 @@ Limit: size is fixed at one mini. A mini moves in 10-micro steps, so sizing is c
 drawdown; the map does not value the finer steps of micros.
 
 Changed files: research/breakeven_map.py (ES / NQ, fees from config/contracts.yaml, mini section),
-tests/test_breakeven_map.py (4 tests added), journal/results/breakeven_edge_map.md,
-journal/strategy_results.xlsx. The report's general Findings bullets still describe the micro cells and say so.
+tests/test_breakeven_map.py (4 tests added), journal/results/breakeven_edge_map.md. The report's general
+Findings bullets still describe the micro cells and say so.
+NOT DONE: journal/strategy_results.xlsx was not refreshed (file open in Excel). Close it and run
+python -m research.export_results; its Definitions tab then picks up the ES / NQ headlines.
 Tests: full suite 599 passed before the run; after one added report line, the break-even and export tests passed.
