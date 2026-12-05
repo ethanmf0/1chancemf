@@ -85,3 +85,13 @@ B. Roll gap for ZN and 6E: APPROVED, median of (new - old) over the last 60 comm
 C. NEW, check before Task 4: the raw 6E file has 3,937 one-minute moves over 1% (ZN: 1). Report the count of one-minute moves over 0.5% and 1% in the PROCESSED 6E front month for the design period only (2010-06-07..2015-12-31), with the 10 largest (date, time, size; design dates only). If more than a handful are off-market prints in the front month, STOP and propose ONE pre-stated bad-print filter (e.g. a bar whose high or low is more than X from both neighbouring closes is clipped) for owner approval. Do not change data before that approval. If the front month is clean (spikes are only in back months/spreads), say so and continue.
 
 Then continue with Task 4 as planned (Sonnet).
+
+---
+
+# Check C review (Build chat for the owner, 2026-12-05): option (b), park 6E
+
+Decision: (b). 6E is PARKED; Task 4 and design look D3 run on ZN only. Reason: the T2L/T5L limit triggers are exactly what false wicks fake (a bad print fills a resting order and "reverts"), and prints closer than 0.2% cannot be measured from 1-minute bars. A filter chosen after counting would also be a data decision we cannot validate. Record in the docs: 6E bought, processed, parked for dirty prints (prior-settlement prints in the front month around rolls); revisit only with trade-level data that carries condition flags. F6E is NOT applied and not counted as a trial.
+
+Also, before Task 4 (counts only, design period 2010-06-07..2015-12-31, front month as used by the engine): run the same check on ES and NQ: close-to-close moves over 0.5% and 1% between consecutive bars of the same contract, and bars whose high or low is more than 0.5% beyond both neighbouring closes, plus the share of those within 0.05% of the previous session's 13:59 CT close. If ES or NQ show the same prior-settlement pattern in more than a handful of bars, STOP and report (D1 and Stage 1 used that data). If clean, say so and continue.
+
+Then Task 4 on ZN only (constants, Stage 1 on ZN with the S8 control, T2L/T5L), then Task 5: D2 (ES/NQ v2, POST-LOOK) and D3 (ZN, clean). D3 is a one-market universe.

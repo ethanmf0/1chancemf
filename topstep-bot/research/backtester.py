@@ -134,6 +134,72 @@ def markets() -> tuple:
     return tuple(tradable_contracts())
 
 
+# Research units (owner decision A, Task 3 review 2026-12-05). Markets of
+# `new_market_contract` are converted once, at load, to
+#     research price = quoted price / tradable tick x 0.25
+# so every grid is exact and ES/NQ, the engine and the fill rules are
+# untouched. $ P&L is unchanged: point value = tick value / 0.25.
+RESEARCH_TICK = 0.25
+PRICE_COLUMNS = ("open", "high", "low", "close")
+# 6E trades in half M6E ticks (0.00005). Decision A: open and close to the
+# nearest grid price (an exact half: to the even tick), high up, low down, so
+# the bar stays valid and stops are conservative. Any other market raises.
+HALF_TICK_ROUNDING = {"6e": {"open": np.round, "close": np.round, "high": np.ceil, "low": np.floor}}
+
+
+def _quoted_tick(market: str) -> float | None:
+    """Tradable tick in quoted units for a converted market, else None."""
+    name = (load_yaml("contracts.yaml").get("new_market_contract") or {}).get(market)
+    return None if name is None else load_contract(name).tick_size
+
+
+def to_research(bars: pd.DataFrame, market: str) -> pd.DataFrame:
+    """Bars in research units (ES/NQ: returned as they are). A price off the
+    tradable grid raises, except 6E (HALF_TICK_ROUNDING). adj_offset (a
+    difference, possibly between grid points) is scaled, not rounded."""
+    tick = _quoted_tick(market)
+    if tick is None:
+        return bars
+    out = bars.copy()
+    for k in PRICE_COLUMNS:
+        n = np.round(out[k].to_numpy(float) / tick, 6)      # removes float noise only
+        if market in HALF_TICK_ROUNDING:
+            n = HALF_TICK_ROUNDING[market][k](n)
+        elif len(n) and (n != np.round(n)).any():
+            raise ValueError(f"{market}: {k} price off the tradable grid {tick:g}")
+        out[k] = n * RESEARCH_TICK
+    if "adj_offset" in out:
+        out["adj_offset"] = np.round(out["adj_offset"].to_numpy(float) / tick, 6) * RESEARCH_TICK
+    return out
+
+
+def to_quoted(price, market: str):
+    """Research price(s) back to quoted units (reports print quoted prices)."""
+    tick = _quoted_tick(market)
+    return price if tick is None else np.asarray(price, float) / RESEARCH_TICK * tick
+
+
+def research_contract(name: str) -> ContractSpec:
+    """The spec to use WITH LOADED RESEARCH BARS. ES/NQ contracts as
+    configured; a converted market's tradable contract gets tick 0.25 and
+    point value tick value / 0.25 (same tick value and fee)."""
+    spec = load_contract(name)
+    market = spec.root.lower()
+    traded = (load_yaml("contracts.yaml").get("new_market_contract") or {})
+    if market not in traded:
+        return spec
+    if traded[market] != name:
+        raise ValueError(f"{market} research bars are in {traded[market]} ticks; "
+                         f"{name} cannot be used with them")
+    return ContractSpec(name, spec.root, RESEARCH_TICK, spec.tick_value / RESEARCH_TICK,
+                        spec.fee_per_side)
+
+
+def market_tick_value(market: str) -> float:
+    """$ per tick of the market's tradable contract."""
+    return load_contract(tradable_contracts()[market]).tick_value
+
+
 def check_market(market: str) -> None:
     if market not in markets():
         raise ValueError(f"market must be one of {markets()}, got {market!r}")
@@ -156,7 +222,7 @@ def load_market(market: str, start: str | None = None, end: str | None = None,
         bars = bars[bars["session_date"] >= pd.Timestamp(start)]
     if end is not None:
         bars = bars[bars["session_date"] <= pd.Timestamp(end)]
-    return bars.reset_index(drop=True), sessions
+    return to_research(bars.reset_index(drop=True), market), sessions
 
 
 def _epoch_min(col: pd.Series) -> np.ndarray:
@@ -798,7 +864,7 @@ def main(argv=None) -> int:
     if a.flat_time:
         cfg.flat_time_ct = a.flat_time
     cname = a.contract or tradable_contracts()[a.market]
-    spec = load_contract(cname)
+    spec = research_contract(cname)
     if spec.root.lower() != a.market:
         raise SystemExit(f"{cname} does not trade on market {a.market}")
     params = {}

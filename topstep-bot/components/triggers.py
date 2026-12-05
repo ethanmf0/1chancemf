@@ -41,6 +41,8 @@ from components.features import TICK
 from components.intraday import RTH_FIRST, T3_FIRST, TRIGGER_END, Session
 
 EMPTY = (np.zeros(0, int), np.zeros(0, int), np.zeros(0, np.int64))
+EMPTY_LIMIT = EMPTY + (np.zeros(0), np.zeros(0, int))
+MAX_GAP = 15                                      # config max_rth_gap / fill gap, minutes
 
 
 def _pack(ks, sides, levels):
@@ -231,6 +233,117 @@ class T7FailedBreak(Trigger):
         return _pack(ks, sides, levs)
 
 
+# ---------------------------------------------------------------- menu v2: resting limit entries
+#
+# events(session) returns the CANDIDATE FILLS of the resting orders as arrays
+# (k, side, level, limit, armed): an order at `limit` that rests during bar
+# k + 1 trades through there (research/backtester.limit_fill). `armed` is the
+# last bar whose close (re-)placed it; the order exists for a combo only if
+# armed >= the first bar from which the combo may place orders (flat, inside the
+# setup window). So one candidate list serves every combo. Candidates are in
+# fill order: by bar, then the order reached first from that bar's open
+# (side x (open - limit) ascending; ties: the sell, then the lower level key).
+# `once` says what a filled trade uses up for the session.
+
+
+def _no_gap(s: Session) -> np.ndarray:
+    """ok[j]: a resting order survives into bar j (no data gap > 15 minutes
+    before it, bar before the cutoff and before 13:00)."""
+    ok = np.zeros(s.n, bool)
+    ok[1:] = np.diff(s.ts) <= MAX_GAP
+    return ok & (s.ts < s.cutoff) & (s.ct < TRIGGER_END)
+
+
+def _segment_start(s: Session) -> np.ndarray:
+    """For each bar j, the last bar <= j that follows a data gap (0 if none):
+    orders resting before it were cancelled; its close may place new ones."""
+    brk = np.r_[False, np.diff(s.ts) > MAX_GAP]
+    return np.maximum.accumulate(np.where(brk, np.arange(s.n), 0))
+
+
+def _pack_limit(s: Session, ks, sides, levs, limits, armed):
+    if not len(ks):
+        return EMPTY_LIMIT
+    ks, sides, armed = (np.asarray(x, int) for x in (ks, sides, armed))
+    levs, limits = np.asarray(levs, np.int64), np.asarray(limits, float)
+    reach = sides * (s.o[ks + 1] - limits)
+    o = np.lexsort((levs, sides, reach, ks))
+    return ks[o], sides[o], levs[o], limits[o], armed[o]
+
+
+def _trades_through(s: Session, side: int, limit) -> np.ndarray:
+    if side > 0:
+        return s.l <= limit - TICK + TICK * 1e-6
+    return s.h >= limit + TICK - TICK * 1e-6
+
+
+class T2LLevelLimit(Trigger):
+    """When a bar closes below a level and within 4 ticks of it, rest a SELL
+    limit at the level (mirror: BUY from above). The order stays until it fills,
+    the combo takes a position, a data gap, or 13:00. (A bar closing 2 ticks
+    beyond the level also cancels it, but such a bar has already traded through
+    the limit, so the fill comes first.)"""
+    code, name, limit, once = "T2L", "level fade, resting limit", True, "level"
+    NEAR = 4
+
+    def events(self, s: Session):
+        if s.n < 2:
+            return EMPTY_LIMIT
+        ok, seg = _no_gap(s), _segment_start(s)
+        window = (s.ct >= RTH_FIRST) & (s.ct < TRIGGER_END)
+        out = [[], [], [], [], []]
+        for lv in s.levels:
+            x = lv.price
+            for side in (-1, 1):
+                dist = (x - s.c) * (-side)                  # > 0: price on the resting side
+                arm = window & (dist > 0) & (dist <= self.NEAR * TICK + 1e-9)
+                if not arm.any():
+                    continue
+                grid = x / TICK                             # a level between ticks (half-tick
+                px = (np.ceil(grid - 1e-6) if side < 0      # roll offset) rounds AWAY from price
+                      else np.floor(grid + 1e-6)) * TICK
+                last = np.maximum.accumulate(np.where(arm, np.arange(s.n), -1))
+                prev = np.r_[-1, last[:-1]]                 # last arming bar before bar j
+                prev_seg = np.r_[0, seg[:-1]]
+                j = np.flatnonzero(ok & _trades_through(s, side, px) & (prev >= 0) & (prev >= prev_seg))
+                out[0] += (j - 1).tolist()
+                out[1] += [side] * len(j)
+                out[2] += [lv.key] * len(j)
+                out[3] += [px] * len(j)
+                out[4] += prev[j].tolist()
+        return _pack_limit(s, *out)
+
+
+class T5LVwapBandLimit(Trigger):
+    """From 20 RTH bars on, rest a SELL limit at VWAP + 2 sd_V and a BUY limit
+    at VWAP - 2 sd_V, re-priced at every bar close, rounded away from VWAP."""
+    code, name, limit, once = "T5L", "VWAP band fade, resting limit", True, "side"
+    MIN_RTH, BAND = 20, 2.0
+
+    def events(self, s: Session):
+        if s.n < 2:
+            return EMPTY_LIMIT
+        ok = _no_gap(s)
+        live = ((s.ct >= RTH_FIRST) & (s.ct < TRIGGER_END) & (s.n_rth >= self.MIN_RTH)
+                & np.isfinite(s.vwap) & (s.sd_v > 0))
+        out = [[], [], [], [], []]
+        for side in (-1, 1):
+            band = (s.vwap - side * self.BAND * s.sd_v) / TICK
+            px = (np.ceil(band - 1e-6) if side < 0 else np.floor(band + 1e-6)) * TICK
+            k = np.flatnonzero(live[:-1] & ok[1:])
+            lim = px[k]
+            hit = (s.l[k + 1] <= lim - TICK + TICK * 1e-6) if side > 0 else \
+                  (s.h[k + 1] >= lim + TICK - TICK * 1e-6)
+            k, lim = k[hit], lim[hit]
+            out[0] += k.tolist()
+            out[1] += [side] * len(k)
+            out[2] += [-1] * len(k)
+            out[3] += lim.tolist()
+            out[4] += k.tolist()
+        return _pack_limit(s, *out)
+
+
 TRIGGERS = [T1LevelBreak(), T2LevelRejection(), T3Compression(), T4VwapPullback(),
-            T5VwapBandFade(), T6Flag(), T7FailedBreak()]
-BY_CODE = {t.code: t for t in TRIGGERS}
+            T5VwapBandFade(), T6Flag(), T7FailedBreak()]           # menu v1
+LIMIT_TRIGGERS = [T2LLevelLimit(), T5LVwapBandLimit()]            # added in menu v2
+BY_CODE = {t.code: t for t in TRIGGERS + LIMIT_TRIGGERS}

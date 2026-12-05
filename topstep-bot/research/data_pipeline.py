@@ -61,6 +61,7 @@ class Config:
     manual_exclusions: tuple  # ((start_utc, end_utc, reason), ...)
     holdout_start: pd.Timestamp
     expiry_rule: str = "third_friday"
+    gap_common_minutes: int = 0    # 0: last common minute; N: median over the last N
 
     @staticmethod
     def load(path: Path = CONFIG, market: str | None = None) -> "Config":
@@ -78,6 +79,7 @@ class Config:
             roll_months="".join(roll["months"]),
             force_bdays=int(roll["force_business_days_before_expiry"]),
             expiry_rule=roll.get("expiry_rule", "third_friday"),
+            gap_common_minutes=int(roll.get("gap_common_minutes", 0)),
             min_closure_minutes=int(c["closures"]["min_minutes"]),
             manual_exclusions=tuple(
                 (pd.Timestamp(e["start"]), pd.Timestamp(e["end"]), e["reason"])
@@ -272,9 +274,12 @@ def choose_front(contracts: pd.DataFrame, vols: pd.Series,
     return front, pd.DataFrame(rolls, columns=cols)
 
 
-def roll_gaps(out: pd.DataFrame, rolls: pd.DataFrame, contracts: pd.DataFrame) -> pd.DataFrame:
+def roll_gaps(out: pd.DataFrame, rolls: pd.DataFrame, contracts: pd.DataFrame,
+              common_minutes: int = 0) -> pd.DataFrame:
     """Price gap (new - old) at each roll, from the last minute in the decision
-    session where both contracts traded."""
+    session where both contracts traded. common_minutes = N > 0 (ZN, 6E): the
+    median of (new - old) over the last N such minutes (fewer if there are
+    fewer)."""
     rolls = rolls.copy()
     gaps, methods, at = [], [], []
     wanted = set(zip(rolls["decision_session"], rolls["old_id"])) | \
@@ -290,7 +295,11 @@ def roll_gaps(out: pd.DataFrame, rolls: pd.DataFrame, contracts: pd.DataFrame) -
             gaps.append(np.nan); methods.append("no_bars"); at.append(pd.NaT)
             continue
         common = a.index.intersection(b.index)
-        if len(common):
+        if len(common) and common_minutes:
+            last = common.sort_values()[-common_minutes:]
+            gaps.append(float((b[last] - a[last]).median()))
+            methods.append(f"median_common_{common_minutes}"); at.append(last[-1])
+        elif len(common):
             t = common.max()
             gaps.append(float(b[t] - a[t])); methods.append("last_common_minute"); at.append(t)
         else:
@@ -443,7 +452,7 @@ def process_market(raw: pd.DataFrame, root: str, cal: Calendar, cfg: Config,
     sess_list = sorted(out["session_date"].unique())
     sess_list = [pd.Timestamp(s) for s in sess_list]
     front_map, rolls = choose_front(contracts, vols, sess_list, cfg.force_bdays)
-    rolls = roll_gaps(out, rolls, contracts)
+    rolls = roll_gaps(out, rolls, contracts, cfg.gap_common_minutes)
 
     f = out[out["instrument_id"].to_numpy() == out["session_date"].map(front_map).to_numpy()]
     f = f.sort_values("ts_utc").reset_index(drop=True)

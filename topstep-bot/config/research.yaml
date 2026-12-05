@@ -15,7 +15,8 @@ stage1:
   horizons_min: [30, 60, 120]   # forward price = open of the bar starting at D + h
   close_ct: "14:59"             # plus the close of this bar
   tick: 0.25
-  cost_rt_ticks: {es: 3.0, nq: 4.4}   # round trip: 2 ticks slippage + fees
+  cost_rt_ticks: {es: 3.0, nq: 4.4, zn: 2.2}   # round trip: 2 ticks slippage + fees
+                                       # (zn added 2026-12-05, config/combos_v2.yaml)
   cost_multiple: 2                     # pass bar |E| >= 2 x round trip
   min_abs_t: 2.0
   min_years_same_sign: 4               # of the years 2010-2015 with data

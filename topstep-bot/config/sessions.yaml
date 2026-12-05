@@ -61,6 +61,12 @@ markets:
       # No position is held overnight, so delivery notices do not arise.
       expiry_rule: ust_note
       force_business_days_before_expiry: 11
+      # Roll gap = median of (new - old) over the last 60 common minutes of the
+      # decision session (owner decision B, Task 3 review 2026-12-05).
+      gap_common_minutes: 60
+  # 6E is PARKED (owner, check C review 2026-12-05): bought and processed, but
+  # its front month has off-market (prior-settlement) prints around rolls. Not
+  # used in research; revisit only with trade-level data with condition flags.
   6e:
     equity_halt: false
     roll:
@@ -73,6 +79,7 @@ markets:
       # Friday before the Monday expiry in 21 of 22 rolls.
       expiry_rule: fx
       force_business_days_before_expiry: 0
+      gap_common_minutes: 60   # as zn (decision B)
 
 # Final holdout (CLAUDE.md). Sessions dated on or after this go only to the
 # *_holdout.parquet files.

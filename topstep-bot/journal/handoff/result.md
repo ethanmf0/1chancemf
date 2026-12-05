@@ -165,3 +165,83 @@ Effect on 6E design data (computed in memory):
 - (b) park 6E and run Task 4 and D3 on ZN only (builder's recommendation: the remaining false fills in 6E cannot
   be measured from one-minute bars), or
 - (c) another rule.
+
+
+## Check C decision and ES/NQ check (2026-12-05)
+
+Owner: option (b). **6E is parked** (bought, processed, prior-settlement prints in the front month around rolls);
+F6E not applied, not counted as a trial. Task 4 and D3 use ZN only.
+
+ES/NQ, design period 2010-06-07..2015-12-31, front month, same contract. Counts only; nothing written.
+
+| | ES | NQ |
+|---|---|---|
+| bars | 1,928,619 | 1,770,585 |
+| close-to-close over 0.5% / 1% | 112 / 19 | 106 / 15 |
+| bars with high or low > 0.5% beyond both neighbour closes | 16 | 18 |
+| of those, with a previous-session 13:59 reference | 15 | 15 |
+| of those, off price within 0.05% of it | 0 | 0 |
+| in-session moves > 0.5% reverting within 5 bars | 20 | 18 |
+| of those, far end within 0.05% of the 13:59 close | 1 | 2 |
+
+Also tried the 14:59 and 15:14 closes (equity settlement times): of the spike bars, 1 ES bar (15:14), no NQ bar.
+Method check on 6E: 4,044 / 884 moves (as check C), 20,077 spike bars (check C: 20,087; here both neighbours must
+be the same contract), 16,995 of 18,386 at the 13:59 close. **Verdict: ES and NQ clean; continued.**
+
+## Task 4: menu v2 components and ZN constants (done 2026-12-05) - CHECKPOINT, Task 5 not started
+
+No menu v2 combo and no ZN combo was run on real data.
+
+### Changed files
+- components/triggers.py: T2L, T5L (candidate fills of resting orders).
+- research/combo_engine.py: limit triggers; tick values from contracts.yaml; parity replay sends limit orders.
+- research/backtester.py, components/data.py: research units (decision A); `research_contract`.
+- research/data_pipeline.py, config/sessions.yaml: ZN/6E roll gap = median of 60 common minutes (decision B).
+- research/market_constants.py, config/combos_v2.yaml (new); research/procedure.py: cost bar of an added market.
+- research/stage1_setups.py (`--markets`), config/research.yaml (zn cost), research/export_results.py (tab
+  "Stage 1 ZN"; the ES/NQ tab stays).
+- tests/test_menu_v2.py (new, 24 tests). contracts.yaml and the inspection report: 6E parked, corrections.
+
+### Constants (config/combos_v2.yaml)
+ZN: round level 1.0 point (16.0 research units); round trip 2.2 ticks; cost bar P1 4.4, P1b 3.3; disaster stop
+13 ticks (24 x 29.55 / 55.2 = 12.85); E1 = 14:59 close for every setup. Universe: ZN 1,764 combos; ES/NQ 784 new.
+
+### Stage 1 on ZN (run 20261205-181639_stage1_zn)
+32 tests (brief says "64 per market"; the v1 design has 32 per market, 64 for ES+NQ, and was run unchanged).
+**0 pass.** S8 control passed (E > 0, t >= 2 at every horizon; weakest h120 +1.86 ticks, t 3.56). No S8 test
+reaches the 4.4-tick bar. 32 rows added to journal/trials.csv (menu_version v2) and precheck_runs.csv; workbook
+refreshed.
+
+### Open point for the owner: S8 on ZN starts late
+ZN's evening session opened 30 minutes after 17:00 CT in 2010 and for most of 2011 (first-bar median in the data).
+sigma_D is "exactly as vm_idx", which needs a bar in 17:00-17:05, so ZN has no valid volatility session in 2010 and
+60 of 258 in 2011. With the 252-session warm-up, S8 has a state from late 2012 (49 sessions, none "high") and first
+turns on in 2013. Effects: no ZN S8 combo can be eligible in R1; Stage 1 S8 has only 3 years with data, so it could
+not pass the 4-year rule. NOT changed. Choices: (a) keep the literal rule (builder's recommendation: Stage 1 on ZN
+has now been seen, and S8 cleared no cost bar), or (b) start ZN's sigma at the session's first bar and re-run ZN
+Stage 1 as a second, counted run.
+
+### Readings fixed before any run (config/combos_v2.yaml `readings`; overrule before Task 5 if wanted)
+- Several orders trading through in one bar: the one reached first from the bar's open fills.
+- T5L places its order even when the close is already beyond the band (filled at the limit).
+- A level between two ticks (half-tick roll offset) rests its limit rounded away from price.
+- The T2L "close 2 ticks beyond cancels" rule never acts first: such a bar has already traded through the limit.
+- Signal bar of a limit trade = the bar before the fill (ATR5, stop and target distances).
+
+### Corrections to earlier statements
+- 6E has half-tick prices in 2010-2015 (1,616 bars); the inspection report and decision A said none. Decision A's
+  rounding rule is built for 6E; ZN raises on any off-grid price.
+- Bar counts in the inspection report's processed table did not match the files (see its addendum).
+
+### Checks
+- Tests: 591 passed.
+- Research units: ZN design sample (dummy strategy, first half of 2012) gives identical $ P&L in quoted and
+  research units; converting back reproduces the quoted prices.
+- T2L/T5L on synthetic data: engine = an independent bar-by-bar replay of the resting orders; engine = backtester
+  for E1, E2, E4, E5, E6_30.
+- Stored menu v1 combos: parity_check, 20 per market (seed 3), all ok.
+
+### Still to build in Task 5
+combo_engine.run for the v2 market subsets and output folder; proc_null synthetic specs for ZN; check that nothing
+rebuilds costs from the exit reason alone (Task 1 note); run time of T2L/T5L on full data is not measured.
+

@@ -1,0 +1,79 @@
+# Combo universe and per-market constants of menu v2 (limit round, Task 4).
+# Written 2026-12-05, BEFORE any menu v2 or ZN result existed, except where
+# stated: e1_horizon_min.zn comes from ZN's Stage 1 (design data, as for
+# ES/NQ). Constants are set by rule (research/market_constants.py;
+# tests/test_menu_v2.py recomputes them).
+# HONESTY LABEL: the limit fade triggers T2L / T5L came from looking at design
+# look D1 (ES T5). Menu v2 on ES/NQ (look D2) is POST-LOOK; ZN (look D3) had
+# never been looked at. D2 and D3 are reported separately and never pooled.
+# Universe = 14 setup variants x 9 triggers x 14 exits per market = 1,764.
+# ES/NQ: only the 2 x 14 x 14 x 2 = 784 T2L/T5L combos are new (the 2,744 v1
+# combos are stored and counted). ZN: 1,764 new.
+
+menu_version: v2
+family: combo_v2
+markets: [es, nq, zn]
+contracts: {es: MES, nq: MNQ, zn: ZN}   # 1 contract of this per trade
+parked_markets: [6e]                    # bought and processed, dirty prints (check C review)
+period: {start: "2010-06-07", end: "2018-12-31"}
+design_end: "2015-12-31"
+max_rth_gap_min: 15
+trigger_end_ct: "13:00"
+
+# ZN prices are research units: quoted price / (1/64) x 0.25, so 1 ZN tick = 0.25.
+# Disaster stop: ES/NQ as v1. ZN = round(24 x 29.55 / 55.2) = round(12.85) = 13,
+# the median ADR20 of ZN (ZN ticks) and ES (ES ticks), 2010-06-07..2012-12-31.
+disaster_stop_ticks: {es: 24, nq: 80, zn: 13}
+adr20_medians_ticks: {es: 55.2, zn: 29.55, window: ["2010-06-07", "2012-12-31"]}
+# ES/NQ in points. ZN: 1.0 quoted point = 64 ticks x 0.25 = 16.0 research units.
+round_level_points: {es: 50, nq: 100, zn: 16.0}
+# Round trip in tradable ticks = round(2 + round-turn fee / tick value, 1).
+# ZN: 2 + 2.62 / 15.625 = 2.17 -> 2.2. Stage 1 and P1 bar 2 x RT, P1b 1.5 x RT:
+# ZN 4.4 / 3.3. A mechanical extension of the registered text (which names only
+# MES and MNQ), not a P2. config/procedures.yaml is unchanged.
+cost_rt_ticks: {es: 3.0, nq: 4.4, zn: 2.2}
+
+setup_variants:
+  - {name: S1+, setup: S1, reading: 1}
+  - {name: S1-, setup: S1, reading: -1}
+  - {name: S2+, setup: S2, reading: 1}
+  - {name: S2-, setup: S2, reading: -1}
+  - {name: S3+, setup: S3, reading: 1}
+  - {name: S3-, setup: S3, reading: -1}
+  - {name: S4+, setup: S4, reading: 1}
+  - {name: S4-, setup: S4, reading: -1}
+  - {name: S5+, setup: S5, reading: 1}
+  - {name: S5-, setup: S5, reading: -1}
+  - {name: S6, setup: S6, reading: gate}
+  - {name: S7, setup: S7, reading: gate}
+  - {name: S8, setup: S8, reading: gate}
+  - {name: none, setup: none, reading: none}
+
+window_start_ct: {S1: "08:30", S2: "08:30", S3: "10:00", S4: "10:00", S5: "10:00",
+                  S6: "09:00", S7: "09:00", S8: "09:00", none: "09:00"}
+
+# E1 time exit: shortest Stage 1 horizon that passed for setup x market, else
+# the 14:59 close. ES/NQ as v1 (run 20261205-003039_stage1).
+stage1_run: {es: 20261205-003039_stage1, nq: 20261205-003039_stage1, zn: 20261205-181639_stage1_zn}
+e1_horizon_min:
+  es: {S6: null, S7: null, S8: 120}
+  nq: {S6: null, S7: 30, S8: 60}
+  zn: {S6: null, S7: null, S8: null}
+
+triggers: [T1, T2, T3, T4, T5, T6, T7, T2L, T5L]
+new_triggers: [T2L, T5L]
+exits: [E1, E2_m1_r1.5, E2_m1_r2, E2_m1.5_r1.5, E2_m1.5_r2, E2_m2_r1.5, E2_m2_r2,
+        E3_m2, E3_m3, E3_m4, E4, E5, E6_30, E6_60]
+
+# T1-T7, exits and skip rules: readings of config/combos_v1.yaml, in each
+# market's tradable ticks. Added for the limit triggers (fixed before any run):
+readings:
+  T2L: "a bar closing below a level within 4 ticks rests a SELL limit at it (mirror BUY); it stays until filled, the combo takes a position, a data gap > 15 min, or 13:00; a close 2 ticks beyond the level would cancel it, but such a bar has already traded through the limit"
+  T5L: "after >= 20 RTH bars, SELL at VWAP + 2 sd_V and BUY at VWAP - 2 sd_V, re-priced at each bar close, rounded away from VWAP; placed even when the close is already beyond the band (filled at the limit)"
+  used_up: "T2L: one traded fill per level per session; T5L: one per side per session; a cancelled order may be placed again"
+  flat_only: "orders exist only while the combo is flat; after an exit they are placed again from the close of the exit bar on"
+  window: "an order must be (re-)placed by a bar close at or after the setup's window start, 08:30..12:59; it can fill only in bars starting before 13:00"
+  sides: "a directional setup places only the orders of its side"
+  same_bar: "if several of a combo's orders trade through in one bar, the one reached first from the bar's open fills (side x (open - limit) smallest; tie: the sell, then the lower level key); the others are cancelled by the position"
+  off_grid_level: "a level between ticks (half-tick roll offset) rests its limit rounded away from price"
+  signal_bar: "the signal bar of a limit trade is the bar before the fill; ATR5 and E5/E2 distances are taken there; E2/E3/E6 place no order when ATR5 is unknown"

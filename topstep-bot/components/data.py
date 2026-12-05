@@ -53,6 +53,7 @@ def load_dev_for_sealed_write(market: str, loader=None):
                                filters=[("session_date", ">=", pd.Timestamp(DEV_START)),
                                         ("session_date", "<=", end)])
         sessions = pd.read_parquet(bt.PROCESSED / f"{market}_sessions.parquet")
+        bars = bt.to_research(bars, market)
     bars = bars[(bars["session_date"] >= pd.Timestamp(DEV_START))
                 & (bars["session_date"] <= pd.Timestamp(DEV_END))].reset_index(drop=True)
     if sessions is not None:

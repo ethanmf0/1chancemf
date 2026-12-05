@@ -236,6 +236,18 @@ def rule1(n: np.ndarray, n_y: np.ndarray, uy: np.ndarray, rname: str, cfg: dict)
     return (n >= cm["rule1_min_trades"][rname]) & (n_y >= need_y[None, :]).all(axis=1)
 
 
+def min_gross_ticks(procedure: str, market: str, cfg: dict) -> float:
+    """Eligibility rule 2 bar. ES/NQ: the registered values of
+    config/procedures.yaml. Markets added later: the same multiple of the
+    market's own round trip (config/combos_v2.yaml), a mechanical extension of
+    the registered text, not a new procedure."""
+    reg = cfg["procedures"][procedure]["min_gross_ticks"]
+    if market in reg:
+        return reg[market]
+    from research import market_constants as mc
+    return mc.new_market_bar(procedure, market)
+
+
 # ---------------------------------------------------------------- PE v2
 
 def pe_v2(U: Universe, view: View, cfg: dict, rounds=("R1", "R2", "R3"), n_perm: int = 0,
@@ -394,7 +406,7 @@ def run_rounds(U: Universe, view: View, cfg: dict, rounds=("R1", "R2", "R3"),
         base = st["r1"] & st["r3"] & st["r5"]
         for p in procedures:
             pc = cfg["procedures"][p]
-            thr = np.array([pc["min_gross_ticks"][m] for m in markets])
+            thr = np.array([min_gross_ticks(p, m, cfg) for m in markets])
             cand = base & (st["gross_ticks"] >= thr) & (st["t"] >= pc["min_t"])
             elig = cand.copy()
             for c in np.flatnonzero(cand):                      # rule 6 on trades

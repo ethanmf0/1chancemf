@@ -63,3 +63,20 @@ The largest 6E moves listed before 2016 are around 2015-03-18, 2010-08-11 and 20
   https://www.cmegroup.com/cn-t/markets/fx/g10/euro-fx.contractSpecs.html
 - Fees: https://help.topstep.com/en/articles/8284213 (verified by the Build chat 2026-12-05)
 - ZN first notice / position day: no source retrieved; no rule depends on it.
+
+## Addendum (2026-12-05, limit round Task 4)
+
+- **6E is PARKED** (owner, check C review): bought and processed, but the front month has off-market
+  (prior-settlement) prints around rolls. Revisit only with trade-level data that carries condition flags. The
+  proposed filter F6E was not applied and is not counted as a trial.
+- **Correction to point 2 above:** 6E does have half-M6E-tick prices in the design period: 1,616 of 1,883,747
+  bars (open 104, high 767, low 833, close 124 values). By year: 2010 256, 2011 367, 2012 310, 2013 298, 2014 230,
+  2015 155. They are rounded at load (open and close nearest, high up, low down). 2016+ was not counted (6E
+  parked).
+- **Correction to the table "Processed front month":** the files hold ZN 4,013,959 main / 1,296,424 holdout bars
+  and 6E 4,311,180 / 1,360,984. The table's figures differ. The files had these counts before the rebuild below
+  too. Likely cause (not verified): the table was written before the forced-roll backstops were changed.
+- **Roll gap (owner decision B):** ZN and 6E now use the median of new minus old over the last 60 common minutes
+  of the decision session. Rebuilt: only adj_offset, gap and gap_method changed. ZN design rolls: 14 of 23 gaps
+  changed, at most 2 ticks; 2 of the 23 medians lie between two ticks.
+

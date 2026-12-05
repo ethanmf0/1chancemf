@@ -118,7 +118,7 @@ def _allowed(S: I.Session, sv: dict, sides: np.ndarray) -> np.ndarray | None:
 def market_trades(sessions: list, market: str, cfg: dict, combo_index: dict, log=None) -> pd.DataFrame:
     """Every trade of every combo of `market` listed in combo_index
     (combo_id -> combo number), over all given sessions."""
-    spec = bt.load_contract(cfg["contracts"][market])
+    spec = bt.research_contract(cfg["contracts"][market])
     tv, fee = spec.tick_value, spec.fee_per_side
     disaster = int(cfg["disaster_stop_ticks"][market])
     step = float(cfg["round_level_points"][market])
@@ -126,7 +126,9 @@ def market_trades(sessions: list, market: str, cfg: dict, combo_index: dict, log
     rows = []
     for tcode in cfg["triggers"]:
         trig = T.BY_CODE[tcode]
-        ev = [trig.events(S) if S.tradeable else T.EMPTY for S in sessions]
+        is_limit = getattr(trig, "limit", False)
+        empty = T.EMPTY_LIMIT if is_limit else T.EMPTY
+        ev = [trig.events(S) if S.tradeable else empty for S in sessions]
         cache: dict = {}
         for sv in cfg["setup_variants"]:
             ws = _minute(cfg["window_start_ct"][sv["setup"]])
@@ -135,35 +137,45 @@ def market_trades(sessions: list, market: str, cfg: dict, combo_index: dict, log
             hz = horizon(cfg, market, sv["setup"])
             per_session = []
             for si, S in enumerate(sessions):
-                ks, sides, levs = ev[si]
+                if is_limit:                 # armed: last bar that (re-)placed the order
+                    ks, sides, levs, lims, armed = ev[si]
+                else:
+                    ks, sides, levs = ev[si]
+                    lims, armed = np.full(len(ks), np.nan), ks
                 if not len(ks):
                     continue
                 ok = _allowed(S, sv, sides)
                 if ok is None:
                     continue
-                ok = ok & (S.ct[ks] >= ws)
+                ok = ok & (S.ct[armed] >= ws)
                 if ok.any():
-                    per_session.append((si, ks[ok], sides[ok], levs[ok]))
+                    per_session.append((si, ks[ok], sides[ok], levs[ok], lims[ok], armed[ok]))
             for rule in rules:
                 cid = f"{market}|{sv['name']}|{tcode}|{rule.variant}"
                 if cid not in combo_index:
                     continue
                 cn = combo_index[cid]
-                for si, ks, sides, levs in per_session:
+                for si, ks, sides, levs, lims, armed in per_session:
                     S = sessions[si]
                     free, used = -1, set()
-                    for k, side, lev in zip(ks.tolist(), sides.tolist(), levs.tolist()):
-                        if k < free or (lev >= 0 and lev in used):
+                    for k, side, lev, lim, arm in zip(ks.tolist(), sides.tolist(), levs.tolist(),
+                                                      lims.tolist(), armed.tolist()):
+                        # `use`: what a trade uses up (a level; for T5L a side; else nothing)
+                        use = ("side", side) if is_limit and trig.once == "side" else \
+                            (lev if lev >= 0 else None)
+                        if arm < free or (use is not None and use in used):
                             continue
-                        key = (si, k, side, rule.variant, hz)
+                        key = (si, k, side, rule.variant, hz, lim if is_limit else None)
                         if key not in cache:
-                            cache[key] = X.simulate(S, k, side, rule, hz, disaster, step)
+                            cache[key] = X.simulate(S, k, side, rule, hz, disaster, step,
+                                                    limit=lim if is_limit else None,
+                                                    until=k + 1 if is_limit else None)
                         t = cache[key]
                         if t is None:
                             continue
                         free = t.exec_bar
-                        if lev >= 0:
-                            used.add(lev)
+                        if use is not None:
+                            used.add(use)
                         gross, c1, c2, net1 = X.costs(t, tv, fee)
                         rows.append((cn, S.date, int(S.ct[k]), int(S.ct[t.entry]), int(S.ct[t.exit_bar]),
                                      int(session_minute(S.ct[t.entry])), int(session_minute(S.ct[t.exit_bar])),
@@ -252,7 +264,7 @@ def design_stats(design: pd.DataFrame, cdf: pd.DataFrame, calendars: dict) -> pd
     for k in ("gross", "net1"):
         out[f"{k}_sum"] = g[k].sum().reindex(out.index, fill_value=0.0).to_numpy()
     out["net2_sum"] = (g["gross"].sum() - g["c2"].sum()).reindex(out.index, fill_value=0.0).to_numpy()
-    tv = np.where(out["market"] == "es", 1.25, 0.5)
+    tv = out["market"].map({m: bt.market_tick_value(m) for m in out["market"].unique()}).to_numpy()
     with np.errstate(invalid="ignore", divide="ignore"):
         out["mean_gross_ticks"] = out["gross_sum"] / out["n_trades"] / tv
     out["long_share"] = g["side"].apply(lambda s: float((s > 0).mean())).reindex(out.index).to_numpy()
@@ -330,7 +342,7 @@ def load_design_universe(menu: str = "v1", out_root: Path | None = None) -> pr.U
     seal.check_design_rows(cal)
     dates = np.array(sorted(set(pd.to_datetime(cal["session_date"]).to_numpy().astype("datetime64[D]"))))
     day = np.searchsorted(dates, pd.to_datetime(tr["session_date"]).to_numpy().astype("datetime64[D]"))
-    tv = np.where(cdf["market"] == "es", 1.25, 0.5)
+    tv = cdf["market"].map({m: bt.market_tick_value(m) for m in cdf["market"].unique()}).to_numpy()
     moves = minutes = None
     mp = ddir / "market_moves.parquet"
     if mp.exists():
@@ -354,7 +366,7 @@ def load_design_universe(menu: str = "v1", out_root: Path | None = None) -> pr.U
 class _Replay:
     """Backtester Strategy that sends a combo's stored entries and flat signals."""
 
-    def __new__(cls, trades: pd.DataFrame):
+    def __new__(cls, trades: pd.DataFrame, limit: bool = False):
         from strategies.base import Signal, Strategy
 
         class Replay(Strategy):
@@ -369,8 +381,10 @@ class _Replay:
                     return Signal("flat")
                 r = self.entries.get(ctx.ts_min)
                 if r is not None and ctx.pos_side == 0:
+                    terms = {"order_type": "limit", "limit_price": float(r.fill),
+                             "expiry_bars": 1} if limit else {}
                     return Signal("buy" if r.side > 0 else "sell", 1, int(r.stop_ticks),
-                                  None if r.target_ticks < 0 else int(r.target_ticks))
+                                  None if r.target_ticks < 0 else int(r.target_ticks), **terms)
                 return None
         return Replay()
 
@@ -396,7 +410,7 @@ def parity_check(n_per_market: int = 8, seed: int = 1, menu: str = "v1", cfg: di
         tr = market_trades(S, m, cfg, {cdf.loc[i, "combo_id"]: int(i) for i in pick})
         stored = pd.read_parquet(root / "design" / f"trades_{m}.parquet")
         prep = bt.prepare(bars, sess, ecfg)
-        spec = bt.load_contract(cfg["contracts"][m])
+        spec = bt.research_contract(cfg["contracts"][m])
         res = []
         for i in pick:
             a = tr[tr["combo"] == i].reset_index(drop=True)
@@ -407,7 +421,8 @@ def parity_check(n_per_market: int = 8, seed: int = 1, menu: str = "v1", cfg: di
             if cdf.loc[i, "exit"].startswith("E3"):
                 row["backtester"] = "n/a (E3 trailing stop)"
             else:
-                r = bt.run_prepared(prep, _Replay(a), spec, ecfg)
+                limit = getattr(T.BY_CODE[cdf.loc[i, "trigger"]], "limit", False)
+                r = bt.run_prepared(prep, _Replay(a, limit), spec, ecfg)
                 t = r.trades
                 epoch = pd.Timestamp(0, tz="UTC")
                 ok = len(t) == len(a) and r.counters["ignored_signals"] == 0

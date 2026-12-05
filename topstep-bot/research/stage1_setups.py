@@ -1,6 +1,7 @@
 """Stage 1: do the menu-v1 setups shift forward returns at all?
 
-ES and NQ, 2010-06-07..2015-12-31 only (the development seal covers 2016-2018).
+ES and NQ by default (--markets for a market added later, e.g. zn; its prices
+are in research units, so ticks are its tradable ticks), 2010-06-07..2015-12-31 only (the development seal covers 2016-2018).
 For every setup (S1-S8), decision time D and horizon (+30, +60, +120 minutes:
 open of the bar starting at D + h; and the 14:59 bar's close):
   r_t = (forward price - P0) / tick, gross ticks, P0 = open of the bar at D.
@@ -18,6 +19,7 @@ S8 is a positive control: unless S8's E > 0 and t >= 2 at every horizon on both
 markets, the run FAILS (exit 1; outputs written for diagnosis, no trials).
 
     python -m research.stage1_setups
+    python -m research.stage1_setups --markets zn
 """
 from __future__ import annotations
 
@@ -256,6 +258,7 @@ def sessions_per_year(table: pd.DataFrame, res: dict) -> pd.DataFrame:
 
 def control(tests: list) -> tuple:
     s8 = [t for t in tests if t["setup"].startswith("S8@")]
+    markets = sorted({t["market"] for t in tests})
     ok = bool(s8) and all(np.isfinite(t["E"]) and t["E"] > 0 and np.isfinite(t["t"]) and t["t"] >= 2
                           for t in s8)
     worst = min(s8, key=lambda t: t["t"] if np.isfinite(t["t"]) else -np.inf) if s8 else None
@@ -263,20 +266,24 @@ def control(tests: list) -> tuple:
             + ", ".join(sorted({t['market'].upper() for t in s8}))
             + (f" (weakest: {worst['market'].upper()} {worst['horizon']} E {worst['E']:+.2f} ticks, "
                f"t {worst['t']:.2f})" if worst else "")) if ok else (
-        "CONTROL FAILED: S8 does not show E > 0 and t >= 2 at every horizon on both markets "
+        "CONTROL FAILED: S8 does not show E > 0 and t >= 2 at every horizon on "
+        + ("both markets " if len(markets) == 2 else ", ".join(m.upper() for m in markets) + " ") +
+        ""
         "- the test code is suspect; no result of this run may be used")
     return ok, line
 
 
 def report(tests: list, ov: dict, spy: dict, ctrl_line: str, start: str, end: str, cfg: dict) -> str:
+    markets = list(dict.fromkeys(t["market"] for t in tests))
     L = ["Stage 1 setup scan (menu v1): do setups shift forward returns? Gross ticks, not a strategy.",
          f"sessions {start}..{end} (2016-2018 sealed); horizons +"
          + ", +".join(str(h) for h in cfg["horizons_min"]) + " min and the 14:59 close",
-         f"pass: |E| >= {cfg['cost_multiple']} x round trip (ES {cfg['cost_multiple'] * cfg['cost_rt_ticks']['es']:g}, "
-         f"NQ {cfg['cost_multiple'] * cfg['cost_rt_ticks']['nq']:g} ticks), |t| >= {cfg['min_abs_t']:g}, "
+         f"pass: |E| >= {cfg['cost_multiple']} x round trip ("
+         + ", ".join(f"{m.upper()} {cfg['cost_multiple'] * cfg['cost_rt_ticks'][m]:g}" for m in markets)
+         + f" ticks), |t| >= {cfg['min_abs_t']:g}, "
          f">= {cfg['min_years_same_sign']} years with the pooled sign; null: {cfg['permutations']} "
          f"label permutations, flag if > {cfg['null_flag_share']:.0%} pass", "", ctrl_line, ""]
-    for m in MARKETS:
+    for m in markets:
         mt = [t for t in tests if t["market"] == m]
         if not mt:
             continue
@@ -311,8 +318,14 @@ def run(start: str | None = None, end: str | None = None, *, out_root: Path | No
     check_dates(start, end, cfg)
     now = datetime.now(timezone.utc)
     run_id = f"{now:%Y%m%d-%H%M%S}_stage1"
+    added = [m for m in markets if m not in MARKETS]
+    if added:                                   # its own family of runs in the workbook
+        if len(added) != len(markets):
+            raise SystemExit("run ES/NQ and added markets separately")
+        run_id += "_" + "_".join(added)
     tests, series, ov, spy = [], {}, {}, {}
-    for k, m in enumerate(markets):
+    for m in markets:
+        k = bt.markets().index(m)               # permutation seeds: es 0, nq 1000, zn 2000
         bars, sessions = data.load(m, start, end, loader=loader)
         table = features.build(bars, sessions)
         res = scan_market(table, m, cfg, seed0=k * 1000)
@@ -350,7 +363,8 @@ def run(start: str | None = None, end: str | None = None, *, out_root: Path | No
                      family=FAMILY, variant=variant,
                      params={"setup": t["setup"], "horizon": t["horizon"], "decision_ct": t["decision_ct"]},
                      market=t["market"], daily=series[(t["market"], t["setup"], t["horizon"])],
-                     n_trades=t["n"], net=None, code_commit=commit)
+                     n_trades=t["n"], net=None, code_commit=commit,
+                     **({"menu_version": "v2", "partition": "design"} if added else {}))
     return {"run_id": run_id, "out": out, "tests": tests, "control_ok": ok, "control": line,
             "report": txt}
 
@@ -360,11 +374,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--start", default=cfg["start"])
     ap.add_argument("--end", default=cfg["end"])
+    ap.add_argument("--markets", nargs="+", default=list(MARKETS), choices=list(cfg["cost_rt_ticks"]))
     ap.add_argument("--no-export", action="store_true",
                     help="do not refresh journal/strategy_results.xlsx")
     a = ap.parse_args(argv)
     check_dates(a.start, a.end, cfg)
-    r = run(a.start, a.end, cfg=cfg)
+    r = run(a.start, a.end, cfg=cfg, markets=tuple(a.markets))
     print(r["report"])
     print(f"files: {r['out']}")
     if not a.no_export:

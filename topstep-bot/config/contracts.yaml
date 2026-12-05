@@ -34,6 +34,8 @@ contracts:
     tick_size: 0.015625    # 1/2 of 1/32 point = $15.625
     point_value: 1000.0    # https://www.cmegroup.com/trading/interest-rates/basics-of-us-treasury-futures.html (seen 2026-12-05)
     fee_per_side: 1.31
+  # 6E / M6E: PARKED (owner, check C review 2026-12-05): bought and processed,
+  # off-market prints in the front month. Not used in research.
   6E:
     root: 6E
     tick_size: 0.00005     # = $6.25 on EUR 125,000

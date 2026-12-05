@@ -186,6 +186,7 @@ class Sources:
     validation: list = field(default_factory=list)
     registry: list = field(default_factory=list)
     stage1: list = field(default_factory=list)      # [Run] oldest first (results/stage1)
+    stage1_new: dict = field(default_factory=dict)  # family -> [Run], markets added later
 
 
 def read_csv(path: Path) -> list:
@@ -207,9 +208,13 @@ def discover(root: Path) -> Sources:
     for d in sorted((res / "precheck").glob("*/*/summary.csv")):
         run = d.parent
         s.prechecks.setdefault(run.parent.name, []).append(Run("precheck", run.parent.name, run.name, run))
-    s.stage1 = [Run("stage1", "stage1_setups", d.parent.name, d.parent)
-                for d in sorted((res / "stage1").glob("*/tests.csv"))]
-    for runs in (*s.grids.values(), *s.prechecks.values(), s.stage1):
+    s.stage1, s.stage1_new = [], {}
+    for d in sorted((res / "stage1").glob("*/tests.csv")):
+        added = d.parent.name.split("_stage1", 1)[-1].strip("_")     # "" for ES/NQ, "zn"
+        key = f"stage1_setups_{added}" if added else "stage1_setups"
+        (s.stage1_new.setdefault(key, []) if added else s.stage1).append(
+            Run("stage1", key, d.parent.name, d.parent))
+    for runs in (*s.grids.values(), *s.prechecks.values(), s.stage1, *s.stage1_new.values()):
         runs.sort(key=lambda r: r.run_id)
     j = root / "journal"
     s.precheck_runs = read_csv(j / "precheck_runs.csv")
@@ -628,6 +633,7 @@ def run_history_tab(wb, root, src: Sources):
     rows = []
     main = {"grid": "grid.csv", "precheck": "summary.csv", "stage1": "tests.csv"}
     stage1 = {"stage1_setups": src.stage1} if src.stage1 else {}
+    stage1.update(src.stage1_new)
     for kind, groups in (("Development grid", src.grids), ("Pre-check", src.prechecks),
                          ("Stage 1 scan", stage1)):
         for key in sorted(groups):
@@ -848,6 +854,14 @@ def build(root: Path) -> Workbook:
                **notes.get("stage1_setups", {})}
         precheck_tab(wb, root, src.stage1[-1], st1, "per test (pass column)",
                      main="tests.csv", label="Stage 1")
+    for key, runs in sorted(src.stage1_new.items()):
+        name = key.rsplit("_", 1)[-1].upper()
+        stn = {"tab": f"Stage 1 {name}", "title": f"Stage 1 setup scan on {name}: gross forward moves",
+               "description": f"The same event study on {name}, in {name} tradable ticks, "
+                              "2010-06-07..2015-12-31 (2016-2018 sealed).",
+               **notes.get(key, {})}
+        precheck_tab(wb, root, runs[-1], stn, "per test (pass column)", main="tests.csv",
+                     label=f"Stage 1 {name}")
     net_by_year_tab(wb, root, [src.grids[k][-1] for k in order if k in src.grids], notes)
     vblock = validation_tab(wb, src.validation)
     run_history_tab(wb, root, src)
